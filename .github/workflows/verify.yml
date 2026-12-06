@@ -1,0 +1,24 @@
+name: Verify Mini WSA
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, test and start the service
+        run: docker compose up --build --detach
+      - name: Ingest a wave and check the summary
+        run: |
+          base=http://localhost:8080/v1
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 "$base/events/samples"
+          python3 tools/generate_events.py --count 100 --post "$base/events/ingest"
+          curl --fail --silent --show-error "$base/stats/summary?from=2026-05-20T14:00:00Z&to=2026-05-21T00:00:00Z" | jq -e '.totalEvents == 100'
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
