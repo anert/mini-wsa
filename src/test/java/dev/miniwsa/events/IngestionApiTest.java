@@ -1,0 +1,124 @@
+package dev.miniwsa.events;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.List;
+import java.util.stream.IntStream;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:ingestion-tests;DB_CLOSE_DELAY=-1")
+@AutoConfigureMockMvc
+class IngestionApiTest {
+    @Autowired MockMvc api;
+    @Autowired JdbcTemplate database;
+    @Autowired ObjectMapper mapper;
+
+    @BeforeEach
+    void clearEvents() {
+        database.update("DELETE FROM security_events");
+    }
+
+    @Test
+    void acceptsOneEventAndPersistsItsOriginalFieldsAndReceiptTime() throws Exception {
+        var input = event("first", "2026-06-01T02:00:00+02:00");
+        submit(input).andExpect(status().isCreated()).andExpect(jsonPath("$.accepted").value(1));
+        var stored = database.queryForMap("SELECT attack_type, threat_score, received_at FROM security_events");
+        assertThat(stored).containsEntry("ATTACK_TYPE", "Bot Activity").containsEntry("THREAT_SCORE", 10);
+        assertThat(stored.get("RECEIVED_AT")).isNotNull();
+        String payload = database.queryForObject("SELECT payload FROM security_events", String.class);
+        assertThat(mapper.readTree(payload)).isEqualTo(input);
+    }
+
+    @Test
+    void sixthEventQualifiesAtTenMinutesButEarlierHistoryExpiresImmediatelyAfter() throws Exception {
+        var wave = mapper.createArrayNode();
+        IntStream.range(0, 5).forEach(index -> wave.add(event("wave-" + index, "2026-06-01T00:00:00Z")));
+        wave.add(event("boundary", "2026-06-01T00:10:00Z").put("configId", 17));
+        wave.add(event("expired", "2026-06-01T00:10:00.000000001Z"));
+        submit(wave).andExpect(status().isCreated()).andExpect(jsonPath("$.accepted").value(7));
+        List<Integer> scores = database.queryForList("SELECT threat_score FROM security_events ORDER BY event_time", Integer.class);
+        assertThat(scores).containsExactly(10, 10, 10, 10, 10, 25, 10);
+    }
+
+    @Test
+    void concurrentBatchesShareOneRepeatOffenderHistory() throws Exception {
+        var start = new CyclicBarrier(2);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var left = workers.submit(() -> submitWave("left", start));
+            var right = workers.submit(() -> submitWave("right", start));
+            assertThat(left.get(10, TimeUnit.SECONDS)).isEqualTo(201);
+            assertThat(right.get(10, TimeUnit.SECONDS)).isEqualTo(201);
+        }
+        var scores = database.queryForList("SELECT threat_score FROM security_events ORDER BY threat_score", Integer.class);
+        assertThat(scores).containsExactly(10, 10, 10, 10, 10, 25);
+    }
+
+    private int submitWave(String prefix, CyclicBarrier start) throws Exception {
+        var wave = mapper.createArrayNode();
+        IntStream.range(0, 3).forEach(index -> wave.add(event(prefix + index, "2026-06-01T00:00:00Z")));
+        start.await(5, TimeUnit.SECONDS);
+        return submit(wave).andReturn().getResponse().getStatus();
+    }
+
+    @Test
+    void reportsInvalidNestedFieldsAndRejectsTheEntireBatch() throws Exception {
+        var good = event("good", "2026-06-01T00:00:00Z");
+        var bad = good.deepCopy();
+        ((ObjectNode) bad.get("rule")).put("category", "UNKNOWN");
+        submit(mapper.createArrayNode().add(good).add(bad)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("events[1].rule.category")));
+        assertThat(eventCount()).isZero();
+    }
+
+    @Test
+    void duplicateIdRollsBackOnlyTheLatestRequest() throws Exception {
+        var original = event("existing", "2026-06-01T00:00:00Z");
+        submit(original).andExpect(status().isCreated());
+        submit(mapper.createArrayNode().add(original.deepCopy().put("eventId", "new")).add(original))
+                .andExpect(status().isConflict());
+        assertThat(eventCount()).isOne();
+    }
+
+    @Test
+    void rejectsMalformedTimestampsAndIncorrectFieldTypes() throws Exception {
+        var input = event("invalid", "2026-06-01");
+        submit(input).andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors").isArray());
+        input.put("timestamp", "2026-06-01T00:00:00Z").put("requestSize", "10");
+        submit(input).andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors").isArray());
+    }
+
+    private long eventCount() {
+        return database.queryForObject("SELECT COUNT(*) FROM security_events", Long.class);
+    }
+
+    private ObjectNode event(String id, String time) {
+        var input = mapper.createObjectNode().put("eventId", id).put("timestamp", time).put("configId", 1)
+                .put("policyId", "edge").put("clientIp", "192.0.2.1").put("hostname", "example.org")
+                .put("path", "/catalog").put("method", "GET").put("statusCode", 200).put("userAgent", "test")
+                .put("action", "MONITOR").put("requestSize", 10).put("responseSize", 20);
+        input.putObject("rule").put("id", "rule-1").put("name", "SCRAPER").put("message", "Bot observed")
+                .put("severity", "LOW").put("category", "BOT");
+        input.putObject("geoLocation").put("country", "GB").put("city", "London");
+        return input;
+    }
+
+    private ResultActions submit(JsonNode body) throws Exception {
+        return api.perform(post("/v1/events/ingest").contentType(MediaType.APPLICATION_JSON).content(body.toString()));
+    }
+}

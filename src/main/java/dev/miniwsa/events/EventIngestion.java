@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class EventIngestion {
+    private static final int PRIOR_EVENTS_FOR_BONUS = 5;
     private final JdbcTemplate database;
     private final Clock clock;
 
@@ -21,20 +22,41 @@ class EventIngestion {
 
     @Transactional
     public void ingest(List<SubmittedEvent> events) {
-        events.forEach(this::store);
+        database.queryForObject("SELECT lock_id FROM ingestion_lock WHERE lock_id = 1 FOR UPDATE", Integer.class);
+        events.forEach(this::classifyAndStore);
     }
 
-    private void store(SubmittedEvent event) {
+    private void classifyAndStore(SubmittedEvent event) {
         SecurityEvent fields = event.fields();
+        int score = ThreatScore.calculate(fields.rule().severity(), fields.action(), fields.path(), isRepeatOffender(event));
         try {
-            database.update("""
-                    INSERT INTO security_events
-                        (event_id, event_time, config_id, client_ip, request_path, category, event_action, received_at, payload)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, fields.eventId(), event.eventTime(), fields.configId(), event.clientAddress(), fields.path(),
-                    fields.rule().category().name(), fields.action().name(), OffsetDateTime.now(clock), event.payload());
+            store(event, fields.rule().category().attackType(), score);
         } catch (DuplicateKeyException duplicate) {
             throw new IngestionFailure(HttpStatus.CONFLICT, "Duplicate eventId", List.of(fields.eventId()));
         }
+    }
+
+    private boolean isRepeatOffender(SubmittedEvent event) {
+        int priorEvents = database.queryForObject("""
+                SELECT COUNT(*) FROM (
+                    SELECT 1 FROM security_events
+                    WHERE client_ip = ? AND event_time BETWEEN ? AND ?
+                    FETCH FIRST ? ROWS ONLY
+                ) recent_events
+                """, Integer.class, event.clientAddress(), event.eventTime().minusMinutes(10),
+                event.eventTime(), PRIOR_EVENTS_FOR_BONUS);
+        return priorEvents == PRIOR_EVENTS_FOR_BONUS;
+    }
+
+    private void store(SubmittedEvent event, String attackType, int score) {
+        SecurityEvent fields = event.fields();
+        database.update("""
+                INSERT INTO security_events
+                    (event_id, event_time, config_id, client_ip, request_path, category, event_action,
+                     received_at, attack_type, threat_score, payload)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, fields.eventId(), event.eventTime(), fields.configId(), event.clientAddress(), fields.path(),
+                fields.rule().category().name(), fields.action().name(), OffsetDateTime.now(clock),
+                attackType, score, event.payload());
     }
 }
