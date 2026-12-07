@@ -12,7 +12,7 @@ EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "service.jar"]
 
 FROM runtime AS verified
-COPY target/mini-wsa-1.0.0.jar service.jar
+COPY --chmod=0644 target/mini-wsa-1.0.0.jar service.jar
 
 FROM runtime AS from-source
-COPY --from=build /source/target/mini-wsa-1.0.0.jar service.jar
+COPY --from=build --chmod=0644 /source/target/mini-wsa-1.0.0.jar service.jar
