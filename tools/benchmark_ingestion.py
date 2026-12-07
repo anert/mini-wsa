@@ -9,6 +9,7 @@ from http.client import HTTPConnection, HTTPSConnection
 from threading import Barrier
 from time import perf_counter
 from urllib.parse import urlsplit
+from typing import NamedTuple
 from uuid import uuid4
 
 from generate_events import generate_events
@@ -20,12 +21,17 @@ EVENTS_PER_PHASE = WRITERS * BATCHES_PER_WRITER * BATCH_SIZE
 EVENT_TIME = datetime(2026, 5, 20, 14, tzinfo=timezone.utc)
 
 
-def payloads(client_count, seed, run_id):
-    events = iter(generate_events(EVENTS_PER_PHASE, seed, EVENT_TIME))
+class BatchTiming(NamedTuple):
+    sent: float
+    accepted: float
+
+
+def payloads(client_count, seed, run_id, batches_per_writer=BATCHES_PER_WRITER):
+    events = iter(generate_events(WRITERS * batches_per_writer * BATCH_SIZE, seed, EVENT_TIME))
     writers = []
     for writer in range(WRITERS):
         batches = []
-        for _ in range(BATCHES_PER_WRITER):
+        for _ in range(batches_per_writer):
             batch = []
             for _ in range(BATCH_SIZE):
                 event = next(events)
@@ -41,7 +47,7 @@ def payloads(client_count, seed, run_id):
 def send_batches(endpoint, batches, start):
     connection_type = HTTPSConnection if endpoint.scheme == "https" else HTTPConnection
     connection = connection_type(endpoint.hostname, endpoint.port, timeout=30)
-    latencies = []
+    timings = []
     try:
         start.wait(timeout=10)
         for payload in batches:
@@ -49,12 +55,17 @@ def send_batches(endpoint, batches, start):
             connection.request("POST", endpoint.path, payload, {"Content-Type": "application/json"})
             response = connection.getresponse()
             body = response.read()
-            latencies.append(perf_counter() - sent)
+            timings.append(BatchTiming(sent, perf_counter()))
             if response.status != 201 or json.loads(body)["accepted"] != BATCH_SIZE:
                 raise RuntimeError(f"Unexpected ingest response: HTTP {response.status} {body[:500]!r}")
     finally:
         connection.close()
-    return latencies
+    return timings
+
+
+def p95_ms(durations):
+    ordered = sorted(durations)
+    return round(ordered[math.ceil(0.95 * len(ordered)) - 1] * 1000, 1)
 
 
 def measure(endpoint, client_count, seed, run_id):
@@ -64,24 +75,28 @@ def measure(endpoint, client_count, seed, run_id):
                    for batches in payloads(client_count, seed, run_id)]
         started = perf_counter()
         start.wait(timeout=10)
-        latencies = sorted(latency for result in results for latency in result.result())
+        timings = [batch for result in results for batch in result.result()]
         elapsed = perf_counter() - started
-    p95 = latencies[math.ceil(0.95 * len(latencies)) - 1]
     return {"events_per_second": round(EVENTS_PER_PHASE / elapsed),
-            "batch_p95_ms": round(p95 * 1000, 1)}
+            "batch_p95_ms": p95_ms(batch.accepted - batch.sent for batch in timings)}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def options_for(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("endpoint", type=urlsplit, help="Full POST /v1/events/ingest URL for a fresh test database")
     parser.add_argument("--clients", type=int, choices=(1, WRITERS), default=WRITERS)
     options = parser.parse_args()
     endpoint = options.endpoint
     if endpoint.scheme not in ("http", "https") or not endpoint.hostname or endpoint.path != "/v1/events/ingest":
         parser.error("endpoint must be an HTTP(S) URL ending in /v1/events/ingest")
+    return options
+
+
+def main():
+    options = options_for(__doc__)
     run_id = uuid4().hex
-    measure(endpoint, options.clients, seed=41, run_id=run_id)
-    print(json.dumps(measure(endpoint, options.clients, seed=42, run_id=run_id)))
+    measure(options.endpoint, options.clients, seed=41, run_id=run_id)
+    print(json.dumps(measure(options.endpoint, options.clients, seed=42, run_id=run_id)))
 
 
 if __name__ == "__main__":

@@ -116,7 +116,7 @@ The timestamp columns store exact decimal UTC seconds since the Unix epoch. This
 
 **Concurrent scoring.** A transaction locks the normalized client addresses in sorted order, then scores events in submission order. PostgreSQL inserts a lock row on first use and locks the existing row on conflict. The false update predicate avoids rewriting the row. At read committed, the next scoring query sees events committed by a preceding writer. Disjoint clients can commit independently. Summary and samples use repeatable read so each response has a consistent view across queries.
 
-**Scoring bursts and late arrivals.** The last five inserted timestamps for an IP can prove the bonus without another query. Otherwise the indexed database lookup also sees earlier writes in the current transaction. This preserves submission-order scoring for out-of-order batches. Duplicate IDs still roll back the entire current request.
+**Scoring bursts and late arrivals.** Ingestion scores events in input order and writes up to 250 events per SQL statement. The scorer counts qualifying events buffered in the current chunk first. If it still needs history, an indexed query checks earlier chunks and committed events. The database reports which IDs it inserted; a duplicate rolls back the entire request, including previously written chunks.
 
 **Why JDBC.** The write path performs append and bounded history queries. SQL keeps their behavior visible and preserves duplicate-ID attribution. The original H2 measurements also found lower throughput after the Hibernate change under both traffic patterns.
 
@@ -149,7 +149,7 @@ All three builds ran on the same Linux host with a two-vCPU quota, Java 21, and 
 | Eight independent IPs | 5,077 events/s · 164.2 ms | 2,846 events/s · 207.5 ms | 4,248 events/s · 160.2 ms |
 | One shared IP | 5,925 events/s · 152.0 ms | 2,584 events/s · 602.7 ms | 4,018 events/s · 153.2 ms |
 
-PostgreSQL handled 49% more events/s than H2/Hibernate with eight IPs and 55% more with one shared IP. H2/JDBC had the highest throughput in both runs, while its p95 batch latency was close to PostgreSQL's. The PostgreSQL write path still sends one insert per event over JDBC. These results compare the application builds with their storage defaults; the original H2 measurements above came from separate runs.
+PostgreSQL handled 49% more events/s than H2/Hibernate with eight IPs and 55% more with one shared IP. H2/JDBC had the highest throughput in both runs, while its p95 batch latency was close to PostgreSQL's. The PostgreSQL revision in this table sent one insert per event over JDBC. These results compare the application builds with their storage defaults; the original H2 measurements above came from separate runs.
 
 To reproduce a trial, start the target build against an empty test database and run:
 
@@ -158,6 +158,34 @@ python3 tools/benchmark_ingestion.py http://localhost:8080/v1/events/ingest --cl
 ```
 
 Start with another empty database and use `--clients 1` for the shared-IP trial. Repeat three times per build and take the median for each metric.
+
+### PostgreSQL burst with live dashboard reads
+
+Both PostgreSQL builds ran on the same two-vCPU host and database version as above. The baseline used one insert per event at `8c8bdc0`. After a 4,800-event warm-up on a fresh database, the client released 19,200 events into eight connections in batches of 50. Two readers polled summary and samples every 50 ms between requests. Each value is a median across three trials.
+
+| Traffic | Inserts | Events/s | Drain time | Client wait p95 | Ingest p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Eight independent IPs | Per-row | 4,831 | 3.97 s | 3.75 s | 150 ms |
+| Eight independent IPs | Batched | 7,056 | 2.72 s | 2.51 s | 107 ms |
+| One shared IP | Per-row | 3,959 | 4.85 s | 4.65 s | 151 ms |
+| One shared IP | Batched | 5,355 | 3.59 s | 3.38 s | 117 ms |
+
+| Traffic | Inserts | Summary p95 | Samples p95 | Dashboard visibility after last HTTP 201 |
+| --- | --- | ---: | ---: | ---: |
+| Eight independent IPs | Per-row | 305 ms | 58 ms | 91 ms |
+| Eight independent IPs | Batched | 253 ms | 57 ms | 118 ms |
+| One shared IP | Per-row | 79 ms | 32 ms | 119 ms |
+| One shared IP | Batched | 109 ms | 45 ms | 81 ms |
+
+Batching increased ingestion throughput by 46% with eight IPs and 35% with one shared IP. The shared-IP run also showed higher dashboard latency while writing faster. Both readers used the same primary as the writers.
+
+Drain time is measured from burst release to the last HTTP 201. Client wait is time spent waiting to send behind earlier batches on the same connection. Dashboard visibility is the time from the last HTTP 201 until both readers observe the final count, including polling and query time.
+
+```sh
+python3 tools/benchmark_burst.py http://localhost:8080/v1/events/ingest --clients 8
+```
+
+Repeat on another empty database with `--clients 1` to measure one shared IP. The load driver queues the initial burst on the client and validates all responses.
 
 ## Upgrade from the H2 releases
 
