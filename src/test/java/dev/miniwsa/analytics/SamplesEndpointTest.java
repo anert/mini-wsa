@@ -29,6 +29,19 @@ class SamplesEndpointTest extends AnalyticsApiTestSupport {
     }
 
     @Test
+    void continuesAfterTheLastEventWhenNewerEventsArrive() throws Exception {
+        ingest(event("a", START, 1), event("b", START, 1), event("older", "2026-05-20T13:00:00Z", 1));
+        api.perform(get(SAMPLES).param("limit", "1")).andExpect(jsonPath("$.events[0].eventId").value("a"));
+        ingest(event("newer", END, 1));
+        api.perform(get(SAMPLES).param("afterEventId", "a"))
+                .andExpect(jsonPath("$.total").value(4)).andExpect(jsonPath("$.events", hasSize(2)))
+                .andExpect(jsonPath("$.events[0].eventId").value("b")).andExpect(jsonPath("$.events[1].eventId").value("older"));
+        api.perform(get(SAMPLES).param("afterEventId", "older")).andExpect(jsonPath("$.events").isEmpty());
+        api.perform(get(SAMPLES).param("afterEventId", "missing")).andExpect(status().isBadRequest());
+        api.perform(get(SAMPLES).param("afterEventId", "a").param("offset", "1")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     void invalidPageOrFilterReturnsBadRequest() throws Exception {
         for (String limit : new String[]{"0", "101", "banana"}) {
             api.perform(get(SAMPLES).param("limit", limit)).andExpect(status().isBadRequest());

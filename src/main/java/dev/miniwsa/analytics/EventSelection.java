@@ -35,6 +35,12 @@ final class EventSelection {
         }
     }
 
+    void after(OffsetDateTime time, String eventId) {
+        conditions.add("(event_time < :anchorTime OR (event_time = :anchorTime AND event_id > :anchorId))");
+        parameters.put("anchorTime", time);
+        parameters.put("anchorId", eventId);
+    }
+
     String source() {
         return conditions.isEmpty() ? " FROM security_events " :
                 " FROM security_events WHERE " + String.join(" AND ", conditions) + " ";
