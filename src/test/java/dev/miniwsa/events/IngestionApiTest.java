@@ -72,6 +72,24 @@ class IngestionApiTest extends PostgresApiTest {
     }
 
     @Test
+    void repeatOffenderCombinesFlushedAndBufferedEventsAcrossInsertChunks() throws Exception {
+        var wave = mapper.createArrayNode();
+        IntStream.range(0, EventIngestion.INSERT_CHUNK_SIZE - 4)
+                .forEach(index -> wave.add(event("older-" + index, "2026-05-31T23:00:00Z")));
+        IntStream.range(0, 4)
+                .forEach(index -> wave.add(event("prior-" + index, "2026-06-01T00:00:00Z")));
+        wave.add(event("fifth", "2026-06-01T00:10:00Z"));
+        wave.add(event("sixth", "2026-06-01T00:10:00Z"));
+
+        submit(wave).andExpect(status().isCreated());
+        var scores = database.queryForList("""
+                SELECT threat_score FROM security_events
+                WHERE event_id IN ('fifth', 'sixth') ORDER BY event_id
+                """, Integer.class);
+        assertThat(scores).containsExactly(10, 25);
+    }
+
+    @Test
     void concurrentBatchesShareOneRepeatOffenderHistory() throws Exception {
         var start = new CyclicBarrier(2);
         try (var workers = Executors.newFixedThreadPool(2)) {
@@ -145,6 +163,26 @@ class IngestionApiTest extends PostgresApiTest {
         submit(mapper.createArrayNode().add(original.deepCopy().put("eventId", "new")).add(original))
                 .andExpect(status().isConflict());
         assertThat(eventCount()).isOne();
+    }
+
+    @Test
+    void duplicateInOneInsertChunkReturnsItsIdAndRollsBack() throws Exception {
+        var event = event("duplicate", "2026-06-01T00:00:00Z");
+
+        submit(mapper.createArrayNode().add(event).add(event))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errors[0]").value("duplicate"));
+        assertThat(eventCount()).isZero();
+    }
+
+    @Test
+    void duplicateInLaterChunkRollsBackPreviouslyInsertedChunks() throws Exception {
+        var wave = mapper.createArrayNode();
+        IntStream.range(0, EventIngestion.INSERT_CHUNK_SIZE)
+                .forEach(index -> wave.add(event("wave-" + index, "2026-06-01T00:00:00Z")));
+        wave.add(event("wave-0", "2026-06-01T00:00:01Z"));
+
+        submit(wave).andExpect(status().isConflict()).andExpect(jsonPath("$.errors[0]").value("wave-0"));
+        assertThat(eventCount()).isZero();
     }
 
     @Test
