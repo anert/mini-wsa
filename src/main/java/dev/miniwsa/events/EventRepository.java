@@ -1,0 +1,51 @@
+package dev.miniwsa.events;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+class EventRepository {
+    private final JdbcClient database;
+
+    EventRepository(JdbcClient database) {
+        this.database = database;
+    }
+
+    void lockClient(String address) {
+        database.sql("MERGE INTO scoring_clients (client_ip) KEY (client_ip) VALUES (?)")
+                .param(address).update();
+    }
+
+    boolean hasFivePriorEvents(SubmittedEvent event) {
+        int threshold = BatchHistory.PRIOR_EVENTS_FOR_BONUS;
+        return database.sql("""
+                SELECT COUNT(*) FROM (
+                    SELECT 1 FROM security_events
+                    WHERE client_ip = :client AND event_time BETWEEN :start AND :end
+                    FETCH FIRST :threshold ROWS ONLY
+                ) recent_events
+                """).param("client", event.clientAddress()).param("start", event.eventTime().minus(BatchHistory.WINDOW))
+                .param("end", event.eventTime()).param("threshold", threshold).query(Integer.class).single() == threshold;
+    }
+
+    void insert(SubmittedEvent event, String attackType, int score, OffsetDateTime receivedAt) {
+        var fields = event.fields();
+        try {
+            database.sql("""
+                    INSERT INTO security_events
+                        (event_id, event_time, config_id, client_ip, request_path, category, event_action,
+                         received_at, attack_type, threat_score, payload)
+                    VALUES (:id, :time, :config, :client, :path, :category, :action, :received, :type, :score, :payload)
+                    """).param("id", fields.eventId()).param("time", event.eventTime()).param("config", fields.configId())
+                    .param("client", event.clientAddress()).param("path", fields.path()).param("category", fields.rule().category().name())
+                    .param("action", fields.action().name()).param("received", receivedAt).param("type", attackType)
+                    .param("score", score).param("payload", event.payload()).update();
+        } catch (DuplicateKeyException duplicate) {
+            throw new IngestionFailure(HttpStatus.CONFLICT, "Duplicate eventId", List.of(fields.eventId()));
+        }
+    }
+}

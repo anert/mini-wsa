@@ -17,5 +17,4 @@ CREATE INDEX IF NOT EXISTS events_by_configuration ON security_events(config_id,
 
 CREATE INDEX IF NOT EXISTS events_by_client ON security_events(client_ip, event_time);
 
-CREATE TABLE IF NOT EXISTS ingestion_lock (lock_id INTEGER PRIMARY KEY);
-MERGE INTO ingestion_lock KEY (lock_id) VALUES (1);
+CREATE TABLE IF NOT EXISTS scoring_clients (client_ip VARCHAR PRIMARY KEY);

@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.List;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import java.util.stream.IntStream;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -26,6 +28,7 @@ import org.springframework.test.web.servlet.ResultActions;
 @AutoConfigureMockMvc
 class IngestionApiTest {
     @Autowired MockMvc api;
+    @Autowired PlatformTransactionManager transactions;
     @Autowired JdbcTemplate database;
     @Autowired ObjectMapper mapper;
 
@@ -57,6 +60,20 @@ class IngestionApiTest {
     }
 
     @Test
+    void lateArrivalUsesStoredHistoryWhenBatchContainsFutureEvents() throws Exception {
+        var baseline = mapper.createArrayNode();
+        IntStream.range(0, 5).forEach(index -> baseline.add(event("baseline-" + index, "2026-06-01T00:00:00Z")));
+        submit(baseline).andExpect(status().isCreated());
+        var arrivals = mapper.createArrayNode();
+        IntStream.range(0, 5).forEach(index -> arrivals.add(event("future-" + index, "2026-06-01T01:00:00Z")));
+        arrivals.add(event("before-history", "2026-05-31T23:59:59Z"));
+        arrivals.add(event("late", "2026-06-01T00:05:00Z"));
+        submit(arrivals).andExpect(status().isCreated());
+        assertThat(database.queryForObject("SELECT threat_score FROM security_events WHERE event_id = 'before-history'", Integer.class)).isEqualTo(10);
+        assertThat(database.queryForObject("SELECT threat_score FROM security_events WHERE event_id = 'late'", Integer.class)).isEqualTo(25);
+    }
+
+    @Test
     void concurrentBatchesShareOneRepeatOffenderHistory() throws Exception {
         var start = new CyclicBarrier(2);
         try (var workers = Executors.newFixedThreadPool(2)) {
@@ -69,9 +86,46 @@ class IngestionApiTest {
         assertThat(scores).containsExactly(10, 10, 10, 10, 10, 25);
     }
 
+    @Test
+    void unrelatedClientCommitsWhileAnotherClientLockIsHeld() throws Exception {
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var held = transactions.getTransaction(new DefaultTransactionDefinition());
+            try {
+                submit(event("held", "2026-06-01T00:00:00Z")).andExpect(status().isCreated());
+                var other = event("independent", "2026-06-01T00:00:00Z").put("clientIp", "192.0.2.2");
+                var result = workers.submit(() -> submit(other).andReturn().getResponse().getStatus());
+                assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo(201);
+            } finally {
+                transactions.rollback(held);
+            }
+        }
+        assertThat(eventCount()).isOne();
+    }
+
+    @Test
+    void overlappingBatchesCanClaimNewClientsInOppositeInputOrder() throws Exception {
+        var first = event("one", "2026-06-01T00:00:00Z").put("clientIp", "198.51.100.10");
+        var second = event("two", "2026-06-01T00:00:00Z").put("clientIp", "198.51.100.11");
+        var forward = mapper.createArrayNode().add(first).add(second);
+        var reverse = mapper.createArrayNode().add(second.deepCopy().put("eventId", "three"))
+                .add(first.deepCopy().put("eventId", "four"));
+        var start = new CyclicBarrier(2);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var left = workers.submit(() -> submitTogether(forward, start));
+            var right = workers.submit(() -> submitTogether(reverse, start));
+            assertThat(left.get(10, TimeUnit.SECONDS)).isEqualTo(201);
+            assertThat(right.get(10, TimeUnit.SECONDS)).isEqualTo(201);
+        }
+        assertThat(eventCount()).isEqualTo(4);
+    }
+
     private int submitWave(String prefix, CyclicBarrier start) throws Exception {
         var wave = mapper.createArrayNode();
         IntStream.range(0, 3).forEach(index -> wave.add(event(prefix + index, "2026-06-01T00:00:00Z")));
+        return submitTogether(wave, start);
+    }
+
+    private int submitTogether(JsonNode wave, CyclicBarrier start) throws Exception {
         start.await(5, TimeUnit.SECONDS);
         return submit(wave).andReturn().getResponse().getStatus();
     }
