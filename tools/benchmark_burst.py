@@ -55,13 +55,13 @@ def poll_dashboard(endpoint, path, count_field, start):
     raise RuntimeError(f"Dashboard did not reach {expected} events")
 
 
-def burst(endpoint, clients, run_id):
+def burst(endpoint, clients, run_id, ips_per_batch=1):
     parallelism = WRITERS + len(DASHBOARDS)
     start = Barrier(parallelism + 1)
     with ThreadPoolExecutor(max_workers=parallelism) as workers:
         writers = [workers.submit(send_batches, endpoint, batches, start)
                    for batches in payloads(clients, seed=42, run_id=run_id,
-                                           batches_per_writer=BURST_BATCHES_PER_WRITER)]
+                                           batches_per_writer=BURST_BATCHES_PER_WRITER, ips_per_batch=ips_per_batch)]
         dashboards = {name: workers.submit(poll_dashboard, endpoint, path, field, start)
                       for name, (path, field) in DASHBOARDS.items()}
         started = perf_counter()
@@ -89,8 +89,8 @@ def main():
         if read_count(connection, "/v1/events/samples?limit=1", "total") != 0:
             raise RuntimeError("Start the benchmark with an empty database")
     run_id = uuid4().hex
-    measure(options.endpoint, options.clients, seed=41, run_id=run_id)
-    print(json.dumps(burst(options.endpoint, options.clients, run_id)))
+    measure(options.endpoint, options.clients, seed=41, run_id=run_id, ips_per_batch=options.ips_per_batch)
+    print(json.dumps(burst(options.endpoint, options.clients, run_id, options.ips_per_batch)))
 
 
 if __name__ == "__main__":
