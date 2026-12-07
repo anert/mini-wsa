@@ -2,12 +2,9 @@ package dev.miniwsa.analytics;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.junit.jupiter.api.BeforeEach;
+import dev.miniwsa.PostgresApiTest;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -17,19 +14,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:analytics;DB_CLOSE_DELAY=-1")
-@AutoConfigureMockMvc
-abstract class AnalyticsApiTestSupport {
+abstract class AnalyticsApiTestSupport extends PostgresApiTest {
     static final String START = "2026-05-20T14:00:00Z";
     static final String END = "2026-05-20T15:00:00Z";
     @Autowired MockMvc api;
     @Autowired ObjectMapper json;
-    @Autowired JdbcTemplate database;
-
-    @BeforeEach
-    void clearEvents() {
-        database.update("DELETE FROM security_events");
-    }
 
     ObjectNode event(String id, String timestamp, int config) {
         var event = json.createObjectNode();

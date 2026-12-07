@@ -58,6 +58,8 @@ class SamplesEndpointTest extends AnalyticsApiTestSupport {
         }
         api.perform(get(SAMPLES).param("offset", "-1")).andExpect(status().isBadRequest());
         api.perform(get(SAMPLES).param("category", "INVALID")).andExpect(status().isBadRequest());
+        api.perform(get(SAMPLES).param("afterEventId", "bad" + (char) 0 + "anchor"))
+                .andExpect(status().isBadRequest());
         api.perform(get(SAMPLES).param("from", "invalid")).andExpect(status().isBadRequest());
     }
 }

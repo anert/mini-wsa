@@ -2,29 +2,30 @@ package dev.miniwsa.events;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 final class BatchHistory {
-    static final int PRIOR_EVENTS_FOR_BONUS = 5;
+    private static final int PRIOR_EVENTS_FOR_BONUS = 5;
     static final Duration WINDOW = Duration.ofMinutes(10);
 
-    private final Map<String, ArrayDeque<Instant>> recentByClient = new HashMap<>();
+    private final Map<String, List<Instant>> bufferedByClient = new HashMap<>();
 
-    boolean provesRepeatOffender(SubmittedEvent event) {
-        var recent = recentByClient.get(event.clientAddress());
+    int priorEventsNeeded(SubmittedEvent event) {
+        var buffered = bufferedByClient.getOrDefault(event.clientAddress(), List.of());
         Instant end = event.eventTime().toInstant();
         Instant start = end.minus(WINDOW);
-        return recent != null && recent.size() == PRIOR_EVENTS_FOR_BONUS
-                && recent.stream().allMatch(time -> !time.isBefore(start) && !time.isAfter(end));
+        long qualifying = buffered.reversed().stream()
+                .filter(time -> !time.isBefore(start) && !time.isAfter(end))
+                .limit(PRIOR_EVENTS_FOR_BONUS)
+                .count();
+        return PRIOR_EVENTS_FOR_BONUS - (int) qualifying;
     }
 
     void record(SubmittedEvent event) {
-        var recent = recentByClient.computeIfAbsent(event.clientAddress(), address -> new ArrayDeque<>());
-        if (recent.size() == PRIOR_EVENTS_FOR_BONUS) {
-            recent.removeFirst();
-        }
-        recent.addLast(event.eventTime().toInstant());
+        bufferedByClient.computeIfAbsent(event.clientAddress(), address -> new ArrayList<>())
+                .add(event.eventTime().toInstant());
     }
 }

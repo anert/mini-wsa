@@ -15,6 +15,10 @@ class ClientScoringLocks {
     }
 
     private void acquire(String address) {
-        database.sql("MERGE INTO scoring_clients (client_ip) KEY (client_ip) VALUES (?)").param(address).update();
+        // PostgreSQL locks the conflicting row even when the update predicate is false.
+        database.sql("""
+                INSERT INTO scoring_clients (client_ip) VALUES (?)
+                ON CONFLICT (client_ip) DO UPDATE SET client_ip = EXCLUDED.client_ip WHERE FALSE
+                """).param(address).update();
     }
 }

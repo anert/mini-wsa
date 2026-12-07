@@ -2,3 +2,6 @@
 !pom.xml
 !src/
 !src/**
+!target/
+target/*
+!target/mini-wsa-1.0.0.jar
