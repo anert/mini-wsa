@@ -80,6 +80,8 @@ The response contains `configId`, `timeRange`, `totalEvents`, counts and mean sc
 
 All parameters are optional. Combine `configId`, `from`, `to`, `category`, and `action` with `limit` (1–100, default 20) and `offset` (default 0). The response includes `total` matching records, `limit`, `offset`, and an `events` array. Each entry contains the original fields plus `attackType`, `threatScore`, and `receivedAt`. Samples sort newest first and break timestamp ties by ascending event ID.
 
+To continue from a returned page, send its last event ID as `afterEventId` with the same filters and offset zero. The database locates the anchor by primary key and selects records after its timestamp and ID in the sample ordering. A newer insertion between requests cannot shift the anchor. The total still covers the whole filtered dataset as of this request. An unknown anchor returns 400. Stop when the page is empty or shorter than the limit.
+
 ### GET /v1/stats/timeseries
 
 Supply `from`, `to`, and `interval` (`1m`, `5m`, or `1h`). Add `configId` as needed. This endpoint returns `configId`, `interval`, and ordered `buckets` with a UTC `start` and a `count`. Bucket boundaries align with the Unix epoch. Partial edge buckets count only events inside the requested range. Empty buckets receive zero. Requests spanning more than 10,000 buckets return 400.
@@ -98,12 +100,25 @@ flowchart LR
 
 Spring MVC handles the HTTP contract. Ingestion validates the complete request before opening a write transaction. H2 stores the submitted JSON alongside typed columns for filtering, scoring, and aggregation. Queries can rank thousands of events without deserializing their payloads. Only the selected samples need JSON reconstruction.
 
-Embedded H2 gives a reviewer a persistent transactional database with a single application process. Indexes cover event time, configuration plus time, and client IP plus time. The last one serves the repeat check, which only needs to establish that five qualifying rows exist. H2 fits the local exercise. Its single writer gate and unpartitioned event table set explicit limits on throughput and retention.
+Embedded H2 gives a reviewer a persistent transactional database with a single application process. Indexes cover event time, configuration plus time, and client IP plus time. The last one serves the repeat check, which only needs to establish that five qualifying rows exist. H2 fits the local exercise. Its single application process and unpartitioned event table set limits on availability and retention.
 
 ## Engineering decisions
 
-**Concurrent scoring.** Two requests from the same client can both see four prior events and both miss the sixth-event bonus. The write transaction locks one database row before reading history and holds it through commit. This keeps batch rollback and scoring order straightforward. It also makes unrelated clients wait behind a large batch.
+**Concurrent scoring.** Two requests from the same client can both see four prior events and both miss the sixth-event bonus. Each write transaction locks the normalized client addresses in sorted order before processing the batch in its original order. H2’s keyed MERGE creates or acquires each client row, including on first use. The locks last through commit or rollback. Disjoint clients can commit independently. Overlapping batches wait for their shared clients. The lock table retains one row per observed address.
+
+**Scoring a burst.** Within a transaction the service remembers the last five inserted timestamps per client. If all five qualify, they prove the bonus. In every other case it consults indexed history, which also sees earlier inserts in the transaction. This keeps scores correct for out-of-order events and across batch boundaries.
+
+**Java and persistence.** Records give the event and response types constructors, accessors and value semantics. The write service owns the transaction; a Spring JDBC repository owns the database operations. Event data is append-only and the read APIs primarily aggregate or project it. Prepared SQL makes the lookup bounds, ordering and groupings explicit.
 
 **What the boundary tests show.** The same timestamp needs different treatment in two places. For scoring, an already stored event at the incoming event’s timestamp belongs in its history. For dashboard queries, an event exactly at the upper bound belongs to the next range. Tests exercise these boundaries independently so that changing a comparison cannot silently shift either result.
 
-**With more time.** Measure ingestion latency under concurrent bursts before replacing the global lock with per-client ordering. For sustained edge volumes, partition a durable input stream by client IP, keep ten minutes of keyed scoring state, and write enriched events to a time-partitioned analytical store. That design needs an explicit late-arrival policy, idempotent writes on replay, and retention limits. Cursor pagination on the timestamp and event ID would also make deep sample reads cheaper as the table grows.
+**Local contention measurement.** Eight concurrent HTTP writers each submit batches of 50. After a 4,800-event warm-up, each workload submits another 4,800 events. Results below are medians of three fresh file-backed runs per build on the same machine. Rate is events per second; latency is the 95th percentile per HTTP batch.
+
+| Traffic | v1.0.1 rate | v1.1.0 rate | v1.0.1 p95 | v1.1.0 p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Eight client IPs | 22,864 | 26,473 | 73 ms | 22 ms |
+| One shared IP | 24,183 | 22,254 | 91 ms | 104 ms |
+
+The independent-client workload gained throughput and lower tail latency. One shared IP still serializes and paid a throughput cost in this run. These short, local measurements characterize the two builds under this workload. Production capacity depends on the traffic distribution, disk, retention, and concurrent analytics.
+
+**With more time at production scale.** For sustained edge volumes, partition a durable input stream by client IP, keep keyed scoring state, and write enriched events to a time-partitioned analytical store. That design needs an explicit late-arrival policy, idempotent writes on replay, and retention limits. The local service acknowledges synchronously after commit, so an asynchronous replacement would need a freshness contract.
