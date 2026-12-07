@@ -1,5 +1,6 @@
 package dev.miniwsa.analytics;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.transaction.annotation.Isolation;
@@ -15,12 +16,9 @@ import java.util.List;
 import java.util.Map;
 
 @RestController
+@RequiredArgsConstructor
 class SummaryEndpoint {
     private final NamedParameterJdbcTemplate database;
-
-    SummaryEndpoint(NamedParameterJdbcTemplate database) {
-        this.database = database;
-    }
 
     @GetMapping("/v1/stats/summary")
     @Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE)

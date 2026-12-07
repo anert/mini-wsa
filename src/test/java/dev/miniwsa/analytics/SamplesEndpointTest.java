@@ -42,6 +42,16 @@ class SamplesEndpointTest extends AnalyticsApiTestSupport {
     }
 
     @Test
+    void quotedEventValuesRoundTripAndAnchorExactlyOnePosition() throws Exception {
+        String anchor = "reader's (first) event";
+        ingest(event(anchor, END, 1).put("path", "/books/reader's-choice"), event("second", START, 1));
+        api.perform(get(SAMPLES).param("limit", "1")).andExpect(jsonPath("$.events[0].eventId").value(anchor))
+                .andExpect(jsonPath("$.events[0].path").value("/books/reader's-choice"));
+        api.perform(get(SAMPLES).param("afterEventId", anchor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.events", hasSize(1))).andExpect(jsonPath("$.events[0].eventId").value("second"));
+    }
+
+    @Test
     void invalidPageOrFilterReturnsBadRequest() throws Exception {
         for (String limit : new String[]{"0", "101", "banana"}) {
             api.perform(get(SAMPLES).param("limit", limit)).andExpect(status().isBadRequest());

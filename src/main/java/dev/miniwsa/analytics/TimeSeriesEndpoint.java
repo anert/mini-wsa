@@ -1,5 +1,6 @@
 package dev.miniwsa.analytics;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -16,13 +17,10 @@ import java.util.Map;
 import java.util.stream.LongStream;
 
 @RestController
+@RequiredArgsConstructor
 class TimeSeriesEndpoint {
     private static final int MAXIMUM_BUCKETS = 10_000;
     private final NamedParameterJdbcTemplate database;
-
-    TimeSeriesEndpoint(NamedParameterJdbcTemplate database) {
-        this.database = database;
-    }
 
     @GetMapping("/v1/stats/timeseries")
     public TimeSeries timeSeries(@RequestParam(required = false) Long configId,

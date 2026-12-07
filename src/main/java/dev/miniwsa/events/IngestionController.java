@@ -1,5 +1,6 @@
 package dev.miniwsa.events;
 
+import lombok.RequiredArgsConstructor;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
@@ -7,14 +8,10 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
+@RequiredArgsConstructor
 class IngestionController {
     private final EventDecoder decoder;
     private final EventIngestion ingestion;
-
-    IngestionController(EventDecoder decoder, EventIngestion ingestion) {
-        this.decoder = decoder;
-        this.ingestion = ingestion;
-    }
 
     @PostMapping("/v1/events/ingest")
     @ResponseStatus(HttpStatus.CREATED)

@@ -1,5 +1,6 @@
 package dev.miniwsa.analytics;
 
+import lombok.RequiredArgsConstructor;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -24,14 +25,10 @@ import java.util.List;
 import java.util.Map;
 
 @RestController
+@RequiredArgsConstructor
 class SamplesEndpoint {
     private final NamedParameterJdbcTemplate database;
     private final ObjectMapper json;
-
-    SamplesEndpoint(NamedParameterJdbcTemplate database, ObjectMapper json) {
-        this.database = database;
-        this.json = json;
-    }
 
     @GetMapping("/v1/events/samples")
     @Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE)
