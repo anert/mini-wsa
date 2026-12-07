@@ -1,6 +1,7 @@
 package dev.miniwsa.events;
 
-import java.time.OffsetDateTime;
+import dev.miniwsa.EpochSeconds;
+import java.time.Instant;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -15,38 +16,39 @@ class EventRepository {
 
     boolean hasEnoughPriorEvents(SubmittedEvent event) {
         int threshold = BatchHistory.PRIOR_EVENTS_FOR_BONUS;
+        Instant end = event.eventTime().toInstant();
         return database.sql("""
                 SELECT COUNT(*) FROM (
                     SELECT 1 FROM security_events
-                    WHERE client_ip = :client AND event_time BETWEEN :start AND :end
+                    WHERE client_ip = :client AND event_time_seconds BETWEEN :start AND :end
                     FETCH FIRST :threshold ROWS ONLY
                 ) AS recent_events
                 """)
                 .param("client", event.clientAddress())
-                .param("start", event.eventTime().minus(BatchHistory.WINDOW))
-                .param("end", event.eventTime())
+                .param("start", EpochSeconds.from(end.minus(BatchHistory.WINDOW)))
+                .param("end", EpochSeconds.from(end))
                 .param("threshold", threshold)
                 .query(Long.class).single() == threshold;
     }
 
-    void append(SubmittedEvent event, int score, OffsetDateTime receivedAt) {
+    void append(SubmittedEvent event, int score, Instant receivedAt) {
         var fields = event.fields();
         var category = fields.rule().category();
         try {
             database.sql("""
                     INSERT INTO security_events
-                        (event_id, event_time, config_id, client_ip, request_path, category, event_action,
-                         received_at, attack_type, threat_score, payload)
+                        (event_id, event_time_seconds, config_id, client_ip, request_path, category, event_action,
+                         received_at_seconds, attack_type, threat_score, payload)
                     VALUES (:id, :time, :config, :client, :path, :category, :action, :received, :type, :score, :payload)
                     """)
                     .param("id", fields.eventId())
-                    .param("time", event.eventTime())
+                    .param("time", EpochSeconds.from(event.eventTime().toInstant()))
                     .param("config", fields.configId())
                     .param("client", event.clientAddress())
                     .param("path", fields.path())
                     .param("category", category.name())
                     .param("action", fields.action().name())
-                    .param("received", receivedAt)
+                    .param("received", EpochSeconds.from(receivedAt))
                     .param("type", category.attackType())
                     .param("score", score)
                     .param("payload", event.payload()).update();

@@ -23,6 +23,19 @@ class TimeSeriesEndpointTest extends AnalyticsApiTestSupport {
     }
 
     @Test
+    void keepsNanosecondEdgesOnTheCorrectSideOfTheEpoch() throws Exception {
+        ingest(event("negative", "1969-12-31T23:59:59.999999999Z", 1),
+                event("zero", "1970-01-01T00:00:00Z", 1),
+                event("before-next-minute", "1970-01-01T00:00:59.999999999Z", 1),
+                event("next-minute", "1970-01-01T00:01:00Z", 1));
+        api.perform(get(SERIES).param("from", "1969-12-31T23:59:59Z").param("to", "1970-01-01T00:02:00Z")
+                        .param("interval", "1m")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.buckets[0].count").value(1))
+                .andExpect(jsonPath("$.buckets[1].count").value(2))
+                .andExpect(jsonPath("$.buckets[2].count").value(1));
+    }
+
+    @Test
     void supportsMinuteAndHourBucketsAndBoundsTheResponse() throws Exception {
         range(SERIES, "interval", "1m").andExpect(jsonPath("$.buckets", hasSize(60)));
         range(SERIES, "interval", "1h").andExpect(jsonPath("$.buckets", hasSize(1)));

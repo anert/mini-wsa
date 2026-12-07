@@ -21,7 +21,7 @@ class SummaryEndpoint {
     private final NamedParameterJdbcTemplate database;
 
     @GetMapping("/v1/stats/summary")
-    @Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Summary summary(@RequestParam(required = false) Long configId,
                            @RequestParam Instant from, @RequestParam Instant to) {
         EventSelection selection = new EventSelection(configId, from, to);

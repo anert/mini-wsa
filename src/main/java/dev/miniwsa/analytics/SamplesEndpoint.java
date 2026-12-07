@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.miniwsa.EpochSeconds;
 import dev.miniwsa.events.Action;
 import dev.miniwsa.events.Category;
 import org.springframework.dao.DataRetrievalFailureException;
@@ -17,10 +18,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -31,7 +32,7 @@ class SamplesEndpoint {
     private final ObjectMapper json;
 
     @GetMapping("/v1/events/samples")
-    @Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Samples samples(@RequestParam(required = false) Long configId,
                            @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to,
                            @RequestParam(required = false) Category category, @RequestParam(required = false) Action action,
@@ -57,16 +58,16 @@ class SamplesEndpoint {
         }
     }
 
-    private OffsetDateTime anchor(String eventId) {
-        return database.query("SELECT event_time FROM security_events WHERE event_id = :eventId",
-                        Map.of("eventId", eventId), (row, index) -> row.getObject(1, OffsetDateTime.class))
+    private BigDecimal anchor(String eventId) {
+        return database.query("SELECT event_time_seconds FROM security_events WHERE event_id = :eventId",
+                        Map.of("eventId", eventId), (row, index) -> row.getBigDecimal(1))
                 .stream().findFirst().orElseThrow(() ->
                         new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown afterEventId"));
     }
 
     private List<ObjectNode> page(EventSelection selection, int limit, long offset) {
-        String query = "SELECT payload, attack_type, threat_score, received_at" + selection.source() +
-                "ORDER BY event_time DESC, event_id ASC LIMIT :limit OFFSET :offset";
+        String query = "SELECT payload, attack_type, threat_score, received_at_seconds" + selection.source() +
+                "ORDER BY event_time_seconds DESC, event_id ASC LIMIT :limit OFFSET :offset";
         var parameters = new MapSqlParameterSource(selection.parameters())
                 .addValue("limit", limit).addValue("offset", offset);
         return database.query(query, parameters, (row, index) -> enrichedEvent(row));
@@ -77,7 +78,7 @@ class SamplesEndpoint {
             ObjectNode event = json.readValue(row.getString("payload"), ObjectNode.class);
             event.put("attackType", row.getString("attack_type"));
             event.put("threatScore", row.getInt("threat_score"));
-            event.put("receivedAt", row.getObject("received_at", OffsetDateTime.class).toInstant().toString());
+            event.put("receivedAt", EpochSeconds.toInstant(row.getBigDecimal("received_at_seconds")).toString());
             return event;
         } catch (JsonProcessingException error) {
             throw new DataRetrievalFailureException("Stored event payload is unreadable", error);

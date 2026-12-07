@@ -2,9 +2,9 @@ package dev.miniwsa.events;
 
 import lombok.RequiredArgsConstructor;
 import java.time.Clock;
-import java.time.OffsetDateTime;
 import java.util.List;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -14,7 +14,7 @@ class EventIngestion {
     private final Clock clock;
     private final ClientScoringLocks locks;
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void ingest(List<SubmittedEvent> events) {
         locks.acquireFor(events);
         var history = new BatchHistory();
@@ -25,7 +25,7 @@ class EventIngestion {
         var fields = event.fields();
         boolean repeatOffender = history.provesRepeatOffender(event) || repository.hasEnoughPriorEvents(event);
         int score = ThreatScore.calculate(fields.rule().severity(), fields.action(), fields.path(), repeatOffender);
-        repository.append(event, score, OffsetDateTime.now(clock));
+        repository.append(event, score, clock.instant());
         history.record(event);
     }
 }

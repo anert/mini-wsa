@@ -1,11 +1,11 @@
 package dev.miniwsa.analytics;
 
+import dev.miniwsa.EpochSeconds;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,12 +20,8 @@ final class EventSelection {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "from must be earlier than to");
         }
         add("config_id = :configId", "configId", configId);
-        add("event_time >= :from", "from", utc(from));
-        add("event_time < :to", "to", utc(to));
-    }
-
-    private static OffsetDateTime utc(Instant time) {
-        return time == null ? null : time.atOffset(ZoneOffset.UTC);
+        add("event_time_seconds >= :from", "from", from == null ? null : EpochSeconds.from(from));
+        add("event_time_seconds < :to", "to", to == null ? null : EpochSeconds.from(to));
     }
 
     void add(String condition, String name, Object value) {
@@ -35,8 +31,8 @@ final class EventSelection {
         }
     }
 
-    void after(OffsetDateTime time, String eventId) {
-        conditions.add("(event_time < :anchorTime OR (event_time = :anchorTime AND event_id > :anchorId))");
+    void after(BigDecimal time, String eventId) {
+        conditions.add("(event_time_seconds < :anchorTime OR (event_time_seconds = :anchorTime AND event_id > :anchorId))");
         parameters.put("anchorTime", time);
         parameters.put("anchorId", eventId);
     }

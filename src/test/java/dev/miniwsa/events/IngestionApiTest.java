@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.miniwsa.PostgresApiTest;
 import java.util.List;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
@@ -14,36 +15,24 @@ import java.util.stream.IntStream;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:ingestion-tests;DB_CLOSE_DELAY=-1")
-@AutoConfigureMockMvc
-class IngestionApiTest {
+class IngestionApiTest extends PostgresApiTest {
     @Autowired MockMvc api;
     @Autowired PlatformTransactionManager transactions;
-    @Autowired JdbcTemplate database;
     @Autowired ObjectMapper mapper;
-
-    @BeforeEach
-    void clearEvents() {
-        database.update("DELETE FROM security_events");
-    }
 
     @Test
     void acceptsOneEventAndPersistsItsOriginalFieldsAndReceiptTime() throws Exception {
         var input = event("first", "2026-06-01T02:00:00+02:00");
         submit(input).andExpect(status().isCreated()).andExpect(jsonPath("$.accepted").value(1));
-        var stored = database.queryForMap("SELECT attack_type, threat_score, received_at FROM security_events");
-        assertThat(stored).containsEntry("ATTACK_TYPE", "Bot Activity").containsEntry("THREAT_SCORE", 10);
-        assertThat(stored.get("RECEIVED_AT")).isNotNull();
+        var stored = database.queryForMap("SELECT attack_type, threat_score, received_at_seconds FROM security_events");
+        assertThat(stored).containsEntry("attack_type", "Bot Activity").containsEntry("threat_score", 10);
+        assertThat(stored.get("received_at_seconds")).isNotNull();
         String payload = database.queryForObject("SELECT payload FROM security_events", String.class);
         assertThat(mapper.readTree(payload)).isEqualTo(input);
     }
@@ -55,8 +44,17 @@ class IngestionApiTest {
         wave.add(event("boundary", "2026-06-01T00:10:00Z").put("configId", 17));
         wave.add(event("expired", "2026-06-01T00:10:00.000000001Z"));
         submit(wave).andExpect(status().isCreated()).andExpect(jsonPath("$.accepted").value(7));
-        List<Integer> scores = database.queryForList("SELECT threat_score FROM security_events ORDER BY event_time", Integer.class);
+        List<Integer> scores = database.queryForList("SELECT threat_score FROM security_events ORDER BY event_time_seconds", Integer.class);
         assertThat(scores).containsExactly(10, 10, 10, 10, 10, 25, 10);
+    }
+
+    @Test
+    void sixthAndEveryLaterEventEarnTheBonusWhileFivePriorEventsQualify() throws Exception {
+        var wave = mapper.createArrayNode();
+        IntStream.range(0, 8).forEach(index -> wave.add(event("wave-" + index, "2026-06-01T00:00:00Z")));
+        submit(wave).andExpect(status().isCreated()).andExpect(jsonPath("$.accepted").value(8));
+        List<Integer> scores = database.queryForList("SELECT threat_score FROM security_events ORDER BY event_id", Integer.class);
+        assertThat(scores).containsExactly(10, 10, 10, 10, 10, 25, 25, 25);
     }
 
     @Test
