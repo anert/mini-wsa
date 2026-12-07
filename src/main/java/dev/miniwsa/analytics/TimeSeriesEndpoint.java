@@ -49,7 +49,7 @@ class TimeSeriesEndpoint {
     }
 
     private Map<Long, Long> counts(EventSelection selection, int seconds) {
-        String query = "SELECT FLOOR(EXTRACT(EPOCH FROM event_time) / :seconds) AS bucket, COUNT(*)" +
+        String query = "SELECT FLOOR(EXTRACT(EPOCH FROM event_time) / CAST(:seconds AS INTEGER)) AS bucket, COUNT(*)" +
                 selection.source() + "GROUP BY bucket";
         var parameters = new MapSqlParameterSource(selection.parameters()).addValue("seconds", seconds);
         Map<Long, Long> result = new HashMap<>();

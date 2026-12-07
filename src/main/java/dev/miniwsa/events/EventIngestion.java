@@ -12,7 +12,6 @@ import org.springframework.transaction.annotation.Transactional;
 class EventIngestion {
     private final EventRepository repository;
     private final Clock clock;
-    private final EventWriter writer;
     private final ClientScoringLocks locks;
 
     @Transactional
@@ -24,9 +23,9 @@ class EventIngestion {
 
     private void classifyAndStore(SubmittedEvent event, BatchHistory history) {
         var fields = event.fields();
-        boolean repeatOffender = history.provesRepeatOffender(event) || repository.hasFivePriorEvents(event);
+        boolean repeatOffender = history.provesRepeatOffender(event) || repository.hasEnoughPriorEvents(event);
         int score = ThreatScore.calculate(fields.rule().severity(), fields.action(), fields.path(), repeatOffender);
-        writer.append(new StoredEvent(event, score, OffsetDateTime.now(clock)));
+        repository.append(event, score, OffsetDateTime.now(clock));
         history.record(event);
     }
 }

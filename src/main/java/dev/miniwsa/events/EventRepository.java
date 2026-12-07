@@ -2,21 +2,56 @@ package dev.miniwsa.events;
 
 import java.time.OffsetDateTime;
 import java.util.List;
-import org.springframework.data.domain.Limit;
-import org.springframework.data.jpa.repository.JpaRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
 
-interface EventRepository extends JpaRepository<StoredEvent, String> {
-    List<EventIdentity> findByClientIpAndEventTimeBetween(
-            String clientIp, OffsetDateTime start, OffsetDateTime end, Limit limit);
+@Repository
+@RequiredArgsConstructor
+class EventRepository {
+    private final JdbcClient database;
 
-    default boolean hasFivePriorEvents(SubmittedEvent event) {
+    boolean hasEnoughPriorEvents(SubmittedEvent event) {
         int threshold = BatchHistory.PRIOR_EVENTS_FOR_BONUS;
-        var start = event.eventTime().minus(BatchHistory.WINDOW);
-        return findByClientIpAndEventTimeBetween(event.clientAddress(), start, event.eventTime(), Limit.of(threshold))
-                .size() == threshold;
+        return database.sql("""
+                SELECT COUNT(*) FROM (
+                    SELECT 1 FROM security_events
+                    WHERE client_ip = :client AND event_time BETWEEN :start AND :end
+                    FETCH FIRST :threshold ROWS ONLY
+                ) AS recent_events
+                """)
+                .param("client", event.clientAddress())
+                .param("start", event.eventTime().minus(BatchHistory.WINDOW))
+                .param("end", event.eventTime())
+                .param("threshold", threshold)
+                .query(Long.class).single() == threshold;
     }
 
-    interface EventIdentity {
-        String getEventId();
+    void append(SubmittedEvent event, int score, OffsetDateTime receivedAt) {
+        var fields = event.fields();
+        var category = fields.rule().category();
+        try {
+            database.sql("""
+                    INSERT INTO security_events
+                        (event_id, event_time, config_id, client_ip, request_path, category, event_action,
+                         received_at, attack_type, threat_score, payload)
+                    VALUES (:id, :time, :config, :client, :path, :category, :action, :received, :type, :score, :payload)
+                    """)
+                    .param("id", fields.eventId())
+                    .param("time", event.eventTime())
+                    .param("config", fields.configId())
+                    .param("client", event.clientAddress())
+                    .param("path", fields.path())
+                    .param("category", category.name())
+                    .param("action", fields.action().name())
+                    .param("received", receivedAt)
+                    .param("type", category.attackType())
+                    .param("score", score)
+                    .param("payload", event.payload()).update();
+        } catch (DuplicateKeyException duplicate) {
+            throw new IngestionFailure(HttpStatus.CONFLICT, "Duplicate eventId", List.of(fields.eventId()));
+        }
     }
 }
