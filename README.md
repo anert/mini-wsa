@@ -57,6 +57,6 @@ The `events` package validates the request, classifies each rule category, and s
 
 **What we learned.** An H2 time-series query slowed down unexpectedly. Isolating the prepared query showed that explicitly typing the interval parameter cut query time. Boundary tests now check events a nanosecond apart.
 
-**With more time.** Measure wide summaries and high-cardinality batches under concurrent dashboard reads. Those measurements would guide rollups and changes to history lookups. Production deployment also needs a retention policy for events and client lock rows.
+**With more time.** Measure wide summaries and batches dominated by previously unseen IPs under concurrent dashboard reads. Those measurements would guide rollups and changes to history lookups. Production deployment also needs a retention policy for events and client lock rows.
 
 [Benchmark results and reproduction commands](docs/benchmarks.md) · [Import from an earlier H2 release](docs/h2-upgrade.md)

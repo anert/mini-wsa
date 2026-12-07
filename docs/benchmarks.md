@@ -35,7 +35,7 @@ Start with another empty database and use `--clients 1` for the shared-IP trial.
 
 ### PostgreSQL burst with live dashboard reads
 
-Both PostgreSQL builds ran on the same two-vCPU host and database version as above. The baseline used one insert per event at `8c8bdc0`. The batched-insert build was `5686a12`. Both acquired scoring locks one client at a time. After a 4,800-event warm-up on a fresh database, the client released 19,200 events into eight connections in batches of 50. Two readers polled summary and samples every 50 ms between requests. Each value is a median across three trials.
+Both PostgreSQL builds ran on the same two-vCPU host and database version as above. The baseline used one insert per event at `8c8bdc0`. The batched-insert build was `5686a12`. Both acquired scoring locks one client at a time. Use the burst driver from `b3434a2` against each application revision to reproduce this experiment. After a 4,800-event warm-up on a fresh database, the client released 19,200 events into eight connections in batches of 50. Two readers polled summary and samples every 50 ms between requests. Each value is a median across three trials.
 
 | Traffic | Inserts | Events/s | Drain time | Client wait p95 | Ingest p95 |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -60,3 +60,28 @@ python3 tools/benchmark_burst.py http://localhost:8080/v1/events/ingest --client
 ```
 
 Repeat on another empty database with `--clients 1` to measure one shared IP. The load driver queues the initial burst on the client and validates all responses.
+
+### PostgreSQL scoring locks with live dashboard reads
+
+The baseline (`acf65df`, tagged `v2.0.0`) acquires one scoring lock per distinct client in separate statements. The PR build (`b5d76c5`, lock change `2a96781`) acquires the same locks in one ordered statement. Both builds batch event inserts. Each cell shows the baseline followed by PR #2, using the median of three runs per build and traffic pattern.
+
+| Traffic (eight writers) | Events/s | Change | Ingest p95 (ms) | Summary p95 (ms) | Samples p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 50 IPs per request, disjoint pools | 1,234 → 1,586 | +28.5% | 481.2 → 378.5 | 292.3 → 323.5 | 64.6 → 70.8 |
+| One IP per writer | 3,137 → 3,393 | +8.2% | 202.6 → 176.3 | 350.4 → 319.5 | 115.6 → 105.2 |
+| One IP shared by all writers | 2,411 → 2,409 | -0.1% | 262.4 → 240.2 | 111.0 → 111.2 | 51.3 → 47.7 |
+
+The 50-IP case improved ingestion in all three paired trials. Its median summary and samples p95 latencies increased while the writers drained the burst faster. A single shared IP still serialized all writers, and its median throughput changed by less than 0.1%.
+
+Each run used a fresh database and application JVM on the same two-vCPU Linux host, PostgreSQL 17.12 in Docker, and OpenJDK 21.0.13 with `-Xms256m -Xmx512m -XX:ActiveProcessorCount=2`. Build order alternated between paired trials. After warming up with 4,800 events, eight persistent connections sent 19,200 more in batches of 50 while summary and samples readers polled with a 50 ms pause. The two builds received identical payloads within each pair. Both readers observed all 24,000 events and the database returned matching distinct IP counts and total threat scores.
+
+Use the driver from `e3c577f` against each build. Start a fresh instance and database for each command. The 50-IP case reuses 400 warmed IPs across the writers. It measures round trips saved on existing lock rows. Traffic dominated by brand-new IPs would need a separate measurement.
+
+```sh
+ingest=http://localhost:8080/v1/events/ingest
+python3 tools/benchmark_burst.py "$ingest" --clients 8 --ips-per-batch 50
+python3 tools/benchmark_burst.py "$ingest" --clients 8 --ips-per-batch 1
+python3 tools/benchmark_burst.py "$ingest" --clients 1 --ips-per-batch 1
+```
+
+[All 18 trials, including drain time and dashboard visibility](scoring-lock-trials.csv)
