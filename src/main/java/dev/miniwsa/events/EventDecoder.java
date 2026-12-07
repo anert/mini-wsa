@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.type.LogicalType;
 import jakarta.validation.Validator;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Component;
 @Component
 class EventDecoder {
     private static final int MAXIMUM_BATCH_SIZE = 10_000;
+    private static final int MAXIMUM_EVENT_ID_BYTES = 2048;
     private final ObjectMapper mapper;
     private final Validator validator;
 
@@ -48,6 +50,7 @@ class EventDecoder {
         }
         SecurityEvent event = readFields(input, location);
         validate(event, location);
+        validateStoredText(event, location);
         return new SubmittedEvent(event, timestamp(event.timestamp(), location),
                 ClientAddress.normalize(event.clientIp(), location + ".clientIp"), input.toString());
     }
@@ -70,6 +73,21 @@ class EventDecoder {
                 .sorted().toList();
         if (!violations.isEmpty()) {
             throw new IngestionFailure(HttpStatus.BAD_REQUEST, "Invalid event data", violations);
+        }
+    }
+
+    private static void validateStoredText(SecurityEvent event, String location) {
+        rejectNul(event.eventId(), location + ".eventId");
+        rejectNul(event.path(), location + ".path");
+        if (event.eventId().getBytes(StandardCharsets.UTF_8).length > MAXIMUM_EVENT_ID_BYTES) {
+            throw IngestionFailure.invalid(location + ".eventId",
+                    "must be at most " + MAXIMUM_EVENT_ID_BYTES + " UTF-8 bytes");
+        }
+    }
+
+    private static void rejectNul(String value, String location) {
+        if (value.indexOf(0) >= 0) {
+            throw IngestionFailure.invalid(location, "must not contain NUL (U+0000)");
         }
     }
 

@@ -50,6 +50,9 @@ class SamplesEndpoint {
     }
 
     private static void validatePage(int limit, long offset, String afterEventId) {
+        if (afterEventId != null && afterEventId.indexOf(0) >= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "afterEventId must not contain NUL (U+0000)");
+        }
         if (afterEventId != null && offset != 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use afterEventId with offset zero");
         }

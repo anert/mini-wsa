@@ -16,6 +16,8 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -119,6 +121,39 @@ class IngestionApiTest extends PostgresApiTest {
     }
 
     @Test
+    void scoringLockTimeoutReturnsRetryableConflict() throws Exception {
+        var blocked = event("blocked", "2026-06-01T00:00:00Z");
+        String address = blocked.get("clientIp").asText();
+        database.update("INSERT INTO scoring_clients (client_ip) VALUES (?)", address);
+
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var held = transactions.getTransaction(new DefaultTransactionDefinition());
+            try {
+                database.queryForObject("SELECT client_ip FROM scoring_clients WHERE client_ip = ? FOR UPDATE",
+                        String.class, address);
+                var result = workers.submit(() -> {
+                    var waiting = transactions.getTransaction(new DefaultTransactionDefinition());
+                    try {
+                        database.execute("SET LOCAL lock_timeout = '100ms'");
+                        return submit(blocked).andReturn().getResponse();
+                    } finally {
+                        transactions.rollback(waiting);
+                    }
+                });
+                var response = result.get(5, TimeUnit.SECONDS);
+                assertThat(response.getStatus()).isEqualTo(409);
+                assertThat(mapper.readTree(response.getContentAsString()).get("detail").asText())
+                        .isEqualTo("Concurrent write conflict. Retry the complete batch.");
+            } finally {
+                transactions.rollback(held);
+            }
+        }
+
+        assertThat(eventCount()).isZero();
+        submit(blocked).andExpect(status().isCreated());
+    }
+
+    @Test
     void overlappingBatchesCanClaimNewClientsInOppositeInputOrder() throws Exception {
         var first = event("one", "2026-06-01T00:00:00Z").put("clientIp", "198.51.100.10");
         var second = event("two", "2026-06-01T00:00:00Z").put("clientIp", "198.51.100.11");
@@ -153,6 +188,32 @@ class IngestionApiTest extends PostgresApiTest {
         ((ObjectNode) bad.get("rule")).put("category", "UNKNOWN");
         submit(mapper.createArrayNode().add(good).add(bad)).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("events[1].rule.category")));
+        assertThat(eventCount()).isZero();
+    }
+
+    @Test
+    void eventIdLimitIsMeasuredInUtf8Bytes() throws Exception {
+        String atLimit = "é".repeat(1024);
+        String time = "2026-06-01T00:00:00Z";
+        submit(event(atLimit, time)).andExpect(status().isCreated());
+        assertThat(database.queryForObject("SELECT octet_length(event_id) FROM security_events", Integer.class))
+                .isEqualTo(2048);
+
+        var wave = mapper.createArrayNode().add(event("valid", time)).add(event(atLimit + "x", time));
+        submit(wave).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0]").value("events[1].eventId: must be at most 2048 UTF-8 bytes"));
+        assertThat(eventCount()).isOne();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"eventId", "path"})
+    void rejectsNulInStoredTextBeforeWritingAnyEvents(String field) throws Exception {
+        String time = "2026-06-01T00:00:00Z";
+        var invalid = event("invalid", time).put(field, "/prefix" + (char) 0 + "suffix");
+        var wave = mapper.createArrayNode().add(event("valid", time)).add(invalid);
+
+        submit(wave).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0]").value("events[1]." + field + ": must not contain NUL (U+0000)"));
         assertThat(eventCount()).isZero();
     }
 

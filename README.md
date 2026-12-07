@@ -41,7 +41,7 @@ The unfiltered summary should report 10,000 events. To generate a JSON array for
 
 ### POST /v1/events/ingest
 
-Send one event or an array of 1–10,000 events with content type `application/json`. All fields below are required. This example scores 75 points from critical severity, denial, and the login path.
+Send one event or an array of 1–10,000 events with content type `application/json`. All fields below are required. Event IDs are limited to 2,048 UTF-8 bytes. Event IDs and paths cannot contain NUL (U+0000). This example scores 75 points from critical severity, denial, and the login path.
 
 ```sh
 curl -i http://localhost:8080/v1/events/ingest \
@@ -208,9 +208,10 @@ export_dir=$(mktemp -d)
 )
 ```
 
-Start the new application to apply Flyway, keep ingestion paused, and import into an empty PostgreSQL event table.
+Start the new application to apply Flyway, keep ingestion paused, and check the export before importing into an empty PostgreSQL event table. The check reports oversized IDs and any NUL characters in IDs or paths. For incompatible records, fix the H2 copy and regenerate the export. Keep the indexed ID and path consistent with the corresponding fields in the event payload.
 
 ```sh
+python3 tools/check_h2_export.py "$export_dir/events.csv" &&
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U mini_wsa -d mini_wsa \
   -c '\copy security_events (event_id, event_time_seconds, config_id, client_ip, request_path, category, event_action, received_at_seconds, attack_type, threat_score, payload) FROM STDIN WITH (FORMAT csv, HEADER true)' \
   < "$export_dir/events.csv"
