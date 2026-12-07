@@ -1,6 +1,8 @@
 services:
   mini-wsa:
-    build: .
+    build:
+      context: .
+      target: ${MINI_WSA_BUILD_TARGET:-from-source}
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/mini_wsa
     depends_on:
