@@ -35,7 +35,7 @@ Start with another empty database and use `--clients 1` for the shared-IP trial.
 
 ### PostgreSQL burst with live dashboard reads
 
-Both PostgreSQL builds ran on the same two-vCPU host and database version as above. The baseline used one insert per event at `8c8bdc0`. After a 4,800-event warm-up on a fresh database, the client released 19,200 events into eight connections in batches of 50. Two readers polled summary and samples every 50 ms between requests. Each value is a median across three trials.
+Both PostgreSQL builds ran on the same two-vCPU host and database version as above. The baseline used one insert per event at `8c8bdc0`. The batched-insert build was `5686a12`. Both acquired scoring locks one client at a time. After a 4,800-event warm-up on a fresh database, the client released 19,200 events into eight connections in batches of 50. Two readers polled summary and samples every 50 ms between requests. Each value is a median across three trials.
 
 | Traffic | Inserts | Events/s | Drain time | Client wait p95 | Ingest p95 |
 | --- | --- | ---: | ---: | ---: | ---: |

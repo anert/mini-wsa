@@ -36,6 +36,8 @@ java -jar target/mini-wsa-1.0.0.jar
 | `GET /v1/events/samples` | All filters optional: `configId`, `from`, `to`, `category`, `action`. Returns enriched events newest first, tied by ascending event ID, and a total matching count. Use `limit` (default 20, max 100) and `offset` (default 0), or the previous page’s last ID as `afterEventId` with offset zero. |
 | `GET /v1/stats/timeseries` | Requires `from`, `to` and `interval` (`1m`, `5m`, `1h`). Optional `configId`. Returns UTC-aligned buckets, including zeros, up to 10,000 buckets. |
 
+On ingestion, `eventId` is limited to 2,048 UTF-8 bytes, and both `eventId` and `path` must be free of NUL (U+0000).
+
 Query ranges use event time and include the start only. Use ISO 8601 timestamps with an offset. Omit `configId` to query across configurations. To inspect a complete example and submit it as a batch with one event:
 
 ```sh
