@@ -1,25 +1,37 @@
 # Mini WSA
 
-A Java 21 / Spring Boot service that scores security events and exposes a summary, individual samples, and a time series.
+Mini WSA is a security analytics backend built with Java 21, Spring Boot and PostgreSQL 17. It takes security events from the edge, classifies and scores each one, and lets an analyst move from a traffic spike to the individual requests behind it.
 
-## Run it
+## Architecture
 
-From the repository root, run `docker compose up --build`. The API listens on localhost:8080. PostgreSQL 17 persists events in a named volume across `docker compose down` and restarts.
-
-In a second terminal, generate a wave and query it (Python 3.8+). On an empty database the summary reports 10,000 events.
-
-```sh
-base=http://localhost:8080/v1
-python3 tools/generate_events.py --count 10000 --post "$base/events/ingest"
-range='from=2026-05-20T14:00:00Z&to=2026-05-22T00:00:00Z'
-curl -fsS "$base/stats/summary?$range"
-curl -fsS "$base/events/samples?configId=14227&category=BOT&action=DENY&limit=3"
-curl -fsS "$base/stats/timeseries?$range&interval=1h"
+```mermaid
+flowchart TD
+    Producer["Event producer or Python generator"] -->|Single event or JSON array| Ingest["Ingestion API"]
+    Ingest --> Validate["Validate fields and normalize client IPs"]
+    subgraph Tx["One PostgreSQL write transaction per request"]
+        Lock["Lock distinct clients in a common order"] --> Score["Classify and score in submission order"]
+        Score --> Append["Append up to 250 scored events per insert"]
+    end
+    Validate --> Lock
+    DB[("PostgreSQL 17")]
+    DB -->|Prior events for this IP and time window| Score
+    Append --> DB
+    Analyst["Security analyst"] -->|Time range and filters| Reads["Summary, samples and time-series APIs"]
+    DB -->|Aggregates or enriched records| Reads
+    Reads -->|JSON| Analyst
 ```
 
-The generator mixes repeated IP/path pairs with background traffic. Omit `--post` for a JSON array. The same seed and start reproduce the same IDs. Choose another `--seed` for a new run.
+A successful ingestion response means the whole request has committed. Each stored row contains the submitted JSON, the attack type, the threat score and the server's receipt time. Typed columns let PostgreSQL filter and aggregate events without decoding their JSON. The samples endpoint reads the payload for the selected page.
 
-For a native build, use JDK 21, Maven 3.9 and Docker. The integration suite starts its own PostgreSQL container.
+## Build and run
+
+From the repository root, start the full stack with Docker Compose. The API listens on `localhost:8080`. PostgreSQL keeps its data in a named volume across ordinary stops and restarts.
+
+```sh
+docker compose up --build
+```
+
+To build and test outside the application container, use JDK 21, Maven 3.9 and a running Docker engine. Testcontainers starts PostgreSQL for the integration suite. To run the resulting JAR, start the database service and launch the application.
 
 ```sh
 mvn clean verify
@@ -27,36 +39,72 @@ docker compose up -d --wait db
 java -jar target/mini-wsa-1.0.0.jar
 ```
 
-## API
+## Follow an attack wave
 
-| Endpoint | Request and result |
-| --- | --- |
-| `POST /v1/events/ingest` | One JSON event or an array of 1–10,000. Returns 201 with `{"accepted":n}`. Invalid fields return 400 with details. Duplicate IDs and concurrent write conflicts return 409. A failed request rolls back the whole batch. |
-| `GET /v1/stats/summary` | Requires `from` and `to`. Optional `configId`. Returns total events, category counts and mean scores, action counts, and the ten busiest IPs and paths by count. |
-| `GET /v1/events/samples` | All filters optional: `configId`, `from`, `to`, `category`, `action`. Returns enriched events newest first, tied by ascending event ID, and a total matching count. Use `limit` (default 20, max 100) and `offset` (default 0), or the previous page’s last ID as `afterEventId` with offset zero. |
-| `GET /v1/stats/timeseries` | Requires `from`, `to` and `interval` (`1m`, `5m`, `1h`). Optional `configId`. Returns UTC-aligned buckets, including zeros, up to 10,000 buckets. |
+With the service running and an empty database, run these commands in a second terminal. The Python 3.8+ generator alternates bursts from the same IP hitting the same path with background traffic across three configurations.
 
-On ingestion, `eventId` is limited to 2,048 UTF-8 bytes, and both `eventId` and `path` must be free of NUL (U+0000).
+```sh
+base=http://localhost:8080/v1
+range='from=2026-05-20T14:00:00Z&to=2026-05-22T00:00:00Z'
+python3 tools/generate_events.py --count 10000 --post "$base/events/ingest"
 
-Query ranges use event time and include the start only. Use ISO 8601 timestamps with an offset. Omit `configId` to query across configurations. To inspect a complete example and submit it as a batch with one event:
+curl -fsS "$base/stats/summary?$range"
+curl -fsS "$base/stats/timeseries?$range&interval=1h"
+curl -fsS "$base/events/samples?configId=14229&from=2026-05-20T14:00:00Z&to=2026-05-20T14:00:03.167Z"
+```
+
+With the default seed of 42, the summary reports **10,000 events**. The busiest hour starts at **23:00 UTC on May 20** with **786 events**. The samples query zooms in on a different moment, the opening wave of six login requests. The API lists the newest request first.
+
+| Opening wave, in arrival order | Severity | Action | Sensitive path | Repeat bonus | Score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First five requests, each denied | 40 | 20 | 15 | 0 | **75** |
+| Sixth request, an alert | 40 | 10 | 15 | 15 | **80** |
+
+To inspect a complete input document and try the POST endpoint directly, generate one event with a different seed. Omitting `--post` writes a JSON array to standard output.
 
 ```sh
 python3 tools/generate_events.py --count 1 --seed 7 > event.json
 cat event.json
-curl -i -H 'Content-Type: application/json' --data-binary @event.json \
-  http://localhost:8080/v1/events/ingest
+curl -i -H 'Content-Type: application/json' --data-binary @event.json "$base/events/ingest"
 ```
 
-## Architecture and trade-offs
+This returns HTTP 201 with `{"accepted":1}`. Repeating the same seed and start time reproduces the event IDs. A repeated upload returns 409.
 
-The `events` package validates the request, classifies each rule category, and scores each event in input order. One JDBC transaction writes the original JSON plus the fields needed for queries. The `analytics` package filters and aggregates in SQL. Summary and samples each read a consistent snapshot.
+## API contract
 
-**Why PostgreSQL?** The history lookup, duplicate-ID check and insert need to agree across concurrent writers. PostgreSQL provides transactions, a unique event key, and a client/time index in one service. Flyway versions the schema. This keeps the demo small enough to run locally and leaves SQL and query plans available for tuning.
+| Endpoint | Inputs and behavior |
+| --- | --- |
+| `POST /v1/events/ingest` | Accepts one event or an array of 1–10,000. Validates required fields, enum values, timestamps and IP literals. Returns 201 with the accepted count. Invalid input returns 400 with details. A duplicate ID or concurrent write conflict returns 409 and the request rolls back. |
+| `GET /v1/stats/summary` | Requires `from` and `to`; accepts `configId`. Returns `totalEvents`, counts and average scores in `byCategory`, counts in `byAction`, and the ten busiest attackers and paths. Attackers also include their average score. |
+| `GET /v1/events/samples` | All filters are optional: `configId`, `from`, `to`, `category`, `action`. Returns `total`, `limit`, `offset` and `events`. Sorts by descending event time, then ascending ID. Use `limit` (1–100, default 20) and `offset` (default 0). To continue past a known event, pass its ID as `afterEventId` with offset zero and the same filters. |
+| `GET /v1/stats/timeseries` **(bonus)** | Requires `from`, `to` and `interval` (`1m`, `5m` or `1h`); accepts `configId`. Returns ordered UTC buckets with `start` and `count`, including zero-count buckets. Limit 10,000 buckets. |
 
-**Hardest decision.** When does a client become a repeat offender? The sixth event qualifies if five previously accepted events from its normalized IP fall within the preceding ten minutes, including both boundaries and all configurations. Writers lock clients in a common order. Scoring checks earlier rows in the current insert chunk and indexed history. Late events keep the score assigned at ingestion. The server records receipt time separately.
+Query ranges use event time, include `from` and exclude `to`. Supply ISO 8601 timestamps with an offset. Omit `configId` to include all configurations. On ingestion, `eventId` is limited to 2,048 UTF-8 bytes. Both `eventId` and `path` must be free of NUL (U+0000).
 
-**What we learned.** An H2 time-series query slowed down unexpectedly. Isolating the prepared query showed that explicitly typing the interval parameter cut query time. Boundary tests now check events a nanosecond apart.
+## Classification and scoring
 
-**With more time.** Measure wide summaries and batches dominated by previously unseen IPs under concurrent dashboard reads. Those measurements would guide rollups and changes to history lookups. Production deployment also needs a retention policy for events and client lock rows.
+Each of the seven rule categories maps to a human-readable `attackType`. Severity contributes 10, 20, 30 or 40 points for LOW, MEDIUM, HIGH or CRITICAL. Action contributes 0 for MONITOR, 10 for ALERT and 20 for DENY. A path containing `/admin` or `/login` earns 15 points once. Repeat activity adds 15. The required cap is 100 and the current weights reach 90. [Category mapping](src/main/java/dev/miniwsa/events/Category.java) · [Score calculation](src/main/java/dev/miniwsa/events/ThreatScore.java)
 
-[Benchmark results and reproduction commands](docs/benchmarks.md) · [Import from an earlier H2 release](docs/h2-upgrade.md)
+## Why PostgreSQL?
+
+Concurrent writers need a shared answer to two questions: has this event ID been accepted, and how many qualifying events has this client already sent? PostgreSQL supplies a unique event key, transactional row locks and an index on client IP and event time. Separate indexes support global and configuration-scoped time queries. Summary and samples use repeatable-read snapshots so their component queries agree while ingestion continues. Flyway versions the schema. [Schema and indexes](src/main/resources/db/migration) · [Migrating existing H2 data](docs/h2-upgrade.md)
+
+The earlier embedded H2/JDBC build had higher throughput in the same-host ingestion-only comparison. PostgreSQL was chosen for shared durable state and concurrent readers and writers. The current implementation uses Spring JDBC to bind every event value and write multiple rows per insert.
+
+## Hardest part: scoring consistently during a burst
+
+The sixth and every later event earn the repeat bonus when five earlier accepted events from the same normalized IP fall in the inclusive ten-minute window. The rule spans configurations. Event time preserves the shape of a replayed attack wave; `receivedAt` records when the service processed each event. Late arrivals keep their assigned scores.
+
+Two simultaneous requests could both see four prior events and both miss the bonus. The service acquires locks for distinct client IPs in one ordered database statement, then scores events in their original order. Within each insert chunk, it counts qualifying events already buffered and asks the database only for the remainder. The next chunk can see the previous chunk's inserts in the same transaction. A duplicate in the last chunk still rolls back the first. [Ingestion flow](src/main/java/dev/miniwsa/events/EventIngestion.java) · [Concurrency and rollback tests](src/test/java/dev/miniwsa/events/IngestionApiTest.java)
+
+## Verification and performance
+
+CI runs the unit and PostgreSQL integration tests, starts Compose with the JAR it just tested, ingests 10,000 generated events, and checks the summary, samples and time-series responses. [Verification workflow](.github/workflows/verify.yml)
+
+In 18 trials with eight writers and two dashboard readers, batching client locks increased throughput from **1,234 to 1,586 events/s** when each request contained 50 distinct IPs from a warmed pool. Ingest p95 fell from 481 to 379 ms, while summary p95 rose from 292 to 324 ms. With every writer sharing one IP, throughput stayed near 2,410 events/s. [Methodology and reproduction commands](docs/benchmarks.md) · [Raw trials](docs/scoring-lock-trials.csv)
+
+## What we learned and what comes next
+
+An early H2 time-series query took about 27 seconds over 10,000 events. Running the prepared query in isolation exposed the cost of an untyped interval parameter. Giving the divisor an explicit numeric type brought the isolated run below 300 ms. The PostgreSQL implementation also stores exact decimal epoch seconds, and boundary tests cover events a nanosecond apart. [Time-series implementation](src/main/java/dev/miniwsa/analytics/TimeSeriesEndpoint.java) · [Boundary tests](src/test/java/dev/miniwsa/analytics/TimeSeriesEndpointTest.java)
+
+With more time, the next experiment would combine previously unseen IPs with wide dashboard queries. The published trials reused 400 warmed addresses. Measuring lock-row growth and query plans under that new workload would guide retention and precomputed summaries. Before serving multiple customers, the API would also need authenticated producers and analysts, configuration-scoped permissions, and request byte limits before JSON parsing.
