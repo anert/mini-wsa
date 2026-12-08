@@ -1,6 +1,7 @@
 import argparse
 import json
 import random
+import secrets
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -147,12 +148,14 @@ def positive_integer(value):
 def main():
     parser = argparse.ArgumentParser(description="Generate synthetic security events with attack waves.")
     parser.add_argument("--count", type=positive_integer, default=10_000)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, help="Replay a traffic pattern and its event IDs (default: fresh seed per run)")
     parser.add_argument("--start", type=utc_instant, default="2026-05-20T14:00:00Z")
     parser.add_argument("--post", metavar="INGEST_URL", help="Send batches directly to the ingestion API")
     parser.add_argument("--batch-size", type=positive_integer, default=250)
     options = parser.parse_args()
-    events = generate_events(options.count, options.seed, options.start)
+    seed = options.seed if options.seed is not None else secrets.randbits(128)
+    print(f"Traffic seed: {seed}", file=sys.stderr)
+    events = generate_events(options.count, seed, options.start)
     if options.post:
         post_batches(events, options.post, options.batch_size)
     else:

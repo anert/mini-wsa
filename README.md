@@ -41,23 +41,34 @@ For example, to change the repeat bonus, start in `events.model.ThreatScore`. To
 
 ## Build and run
 
-From the repository root, start the full stack with Docker Compose. The API listens on `localhost:8080`. PostgreSQL keeps its data in a named volume across ordinary stops and restarts.
+From the repository root, start the API and PostgreSQL together. Docker Compose builds the Java app inside its image. The first build can take several minutes while Docker pulls images and Maven downloads dependencies.
 
 ```sh
 docker compose up --build
 ```
 
-To build and test outside the application container, use JDK 21, Maven 3.9 and a running Docker engine. Testcontainers starts PostgreSQL for the integration suite. To run the resulting JAR, start the database service and launch the application.
+Leave Compose running in that terminal. Once the app logs `Started MiniWsaApplication`, open a second terminal in the repository root and check the API:
 
 ```sh
-mvn clean verify
-docker compose up -d --wait db
-java -jar target/mini-wsa-1.0.0.jar
+curl -fsS 'http://localhost:8080/v1/events/samples?limit=1'
 ```
+
+A JSON response means you’re ready to [follow an attack wave](#follow-an-attack-wave). An empty database returns `"total":0`. PostgreSQL keeps its data across ordinary stops and restarts.
+
+<details>
+<summary>Alternative for Java development: build and test with Maven locally</summary>
+
+This setup requires JDK 21, Maven 3.9 and a running Docker engine. If the full Compose stack is running, stop its app with `docker compose stop mini-wsa` to free port 8080. Testcontainers starts a separate PostgreSQL instance for the integration tests.
+
+```sh
+mvn clean verify && docker compose up -d --wait db && java -jar target/mini-wsa-1.0.0.jar
+```
+
+</details>
 
 ## Follow an attack wave
 
-With the service running and an empty database, run these commands in a second terminal. The Python 3.8+ generator alternates bursts from the same IP hitting the same path with background traffic across three configurations.
+With the service running, use the second terminal to upload a wave and query it. The Python 3.8+ generator alternates bursts from the same IP hitting the same path with background traffic across three configurations.
 
 ```sh
 base=http://localhost:8080/v1
@@ -66,20 +77,26 @@ python3 tools/generate_events.py --count 10000 --post "$base/events/ingest"
 
 curl -fsS "$base/stats/summary?$range"
 curl -fsS "$base/stats/timeseries?$range&interval=1h"
-curl -fsS "$base/events/samples?configId=14229&from=2026-05-20T14:00:00Z&to=2026-05-20T14:00:03.167Z"
+curl -fsS "$base/events/samples?limit=6"
 ```
 
-With the default seed of 42, the summary reports **10,000 events**. The busiest hour starts at **23:00 UTC on May 20** with **786 events**. The samples query zooms in on a different moment, the opening wave of six login requests. The API lists the newest request first.
+Each invocation picks a fresh seed and prints it to stderr. Run the upload twice on an empty database and the summary will show **20,000 events**. Both runs use the same default start time. Set `--start` to place a wave in a different time window.
+
+For the worked example below, use `--seed 42` on the first upload to an empty database. Its busiest hour starts at **23:00 UTC on May 20** with **786 events**. This query returns its six opening login requests, newest first:
+
+```sh
+curl -fsS "$base/events/samples?configId=14229&from=2026-05-20T14:00:00Z&to=2026-05-20T14:00:03.167Z"
+```
 
 | Opening wave, in arrival order | Severity | Action | Sensitive path | Repeat bonus | Score |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | First five requests, each denied | 40 | 20 | 15 | 0 | **75** |
 | Sixth request, an alert | 40 | 10 | 15 | 15 | **80** |
 
-To inspect a complete input document and try the POST endpoint directly, generate one event with a different seed. Omitting `--post` writes a JSON array to standard output.
+To inspect a complete input document and try the POST endpoint directly, generate one event. Omitting `--post` writes a JSON array to standard output.
 
 ```sh
-python3 tools/generate_events.py --count 1 --seed 7 > event.json
+python3 tools/generate_events.py --count 1 > event.json
 cat event.json
 curl -i -H 'Content-Type: application/json' --data-binary @event.json "$base/events/ingest"
 ```
