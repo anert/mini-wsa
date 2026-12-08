@@ -1,7 +1,9 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.controller;
 
-import lombok.RequiredArgsConstructor;
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.miniwsa.events.IngestionFailure;
+import dev.miniwsa.events.service.EventIngestion;
+import lombok.RequiredArgsConstructor;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;

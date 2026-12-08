@@ -1,30 +1,28 @@
-package dev.miniwsa.analytics;
+package dev.miniwsa.analytics.repository;
 
-import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
-
+import dev.miniwsa.analytics.model.TimeSeries;
+import dev.miniwsa.analytics.model.TimeSeries.Bucket;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.LongStream;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.web.server.ResponseStatusException;
 
-@RestController
+@Repository
 @RequiredArgsConstructor
-class TimeSeriesEndpoint {
+public class TimeSeriesRepository {
     private static final int MAXIMUM_BUCKETS = 10_000;
     private final NamedParameterJdbcTemplate database;
 
-    @GetMapping("/v1/stats/timeseries")
-    public TimeSeries timeSeries(@RequestParam(required = false) Long configId,
-                                 @RequestParam Instant from, @RequestParam Instant to, @RequestParam String interval) {
+    public TimeSeries timeSeries(Long configId,
+                                 Instant from, Instant to, String interval) {
         EventSelection selection = new EventSelection(configId, from, to);
         int seconds = intervalSeconds(interval);
         long first = Math.floorDiv(from.getEpochSecond(), seconds);
@@ -58,7 +56,4 @@ class TimeSeriesEndpoint {
         database.query(query, parameters, (RowCallbackHandler) row -> result.put(row.getLong(1), row.getLong(2)));
         return result;
     }
-
-    record Bucket(Instant start, long count) {}
-    record TimeSeries(Long configId, String interval, List<Bucket> buckets) {}
 }

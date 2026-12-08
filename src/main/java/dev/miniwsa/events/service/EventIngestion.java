@@ -1,5 +1,10 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.service;
 
+import dev.miniwsa.events.model.ScoredEvent;
+import dev.miniwsa.events.model.SubmittedEvent;
+import dev.miniwsa.events.model.ThreatScore;
+import dev.miniwsa.events.repository.ClientScoringLocks;
+import dev.miniwsa.events.repository.EventRepository;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -12,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
-class EventIngestion {
+public class EventIngestion {
     static final int INSERT_CHUNK_SIZE = 250;
     private static final String LOCK_NOT_AVAILABLE = "55P03";
 

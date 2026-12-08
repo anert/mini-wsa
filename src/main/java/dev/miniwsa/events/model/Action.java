@@ -1,4 +1,4 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.model;
 
 public enum Action {
     DENY(20),

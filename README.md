@@ -23,6 +23,22 @@ flowchart TD
 
 A successful ingestion response means the whole request has committed. Each stored row contains the submitted JSON, the attack type, the threat score and the server's receipt time. Typed columns let PostgreSQL filter and aggregate events without decoding their JSON. The samples endpoint reads the payload for the selected page.
 
+### Where to find the code
+
+Start in the feature that owns the behavior. Each feature groups its classes by responsibility.
+
+| Package under `dev.miniwsa` | What lives there |
+| --- | --- |
+| [events.controller](src/main/java/dev/miniwsa/events/controller) | Ingestion HTTP contract, JSON decoding and request validation. |
+| [events.service](src/main/java/dev/miniwsa/events/service) | The write transaction, input ordering and within-chunk history. |
+| [events.model](src/main/java/dev/miniwsa/events/model) | Event records, category labels, severity and scoring rules. |
+| [events.repository](src/main/java/dev/miniwsa/events/repository) | PostgreSQL client locks, history lookups and batched inserts. |
+| [analytics.controller](src/main/java/dev/miniwsa/analytics/controller) | HTTP parameters and routing for summary, samples and time series. |
+| [analytics.repository](src/main/java/dev/miniwsa/analytics/repository) | One query repository per report, including SQL and snapshot boundaries. |
+| [analytics.model](src/main/java/dev/miniwsa/analytics/model) | The response records returned by the three reports. |
+
+For example, to change the repeat bonus, start in `events.model.ThreatScore`. To change how attackers are ranked, start in `analytics.repository.SummaryRepository`.
+
 ## Build and run
 
 From the repository root, start the full stack with Docker Compose. The API listens on `localhost:8080`. PostgreSQL keeps its data in a named volume across ordinary stops and restarts.
@@ -83,7 +99,7 @@ Query ranges use event time, include `from` and exclude `to`. Supply ISO 8601 ti
 
 ## Classification and scoring
 
-Each of the seven rule categories maps to a human-readable `attackType`. Severity contributes 10, 20, 30 or 40 points for LOW, MEDIUM, HIGH or CRITICAL. Action contributes 0 for MONITOR, 10 for ALERT and 20 for DENY. A path containing `/admin` or `/login` earns 15 points once. Repeat activity adds 15. The required cap is 100 and the current weights reach 90. [Category mapping](src/main/java/dev/miniwsa/events/Category.java) · [Score calculation](src/main/java/dev/miniwsa/events/ThreatScore.java)
+Each of the seven rule categories maps to a human-readable `attackType`. Severity contributes 10, 20, 30 or 40 points for LOW, MEDIUM, HIGH or CRITICAL. Action contributes 0 for MONITOR, 10 for ALERT and 20 for DENY. A path containing `/admin` or `/login` earns 15 points once. Repeat activity adds 15. The required cap is 100 and the current weights reach 90. [Category mapping](src/main/java/dev/miniwsa/events/model/Category.java) · [Score calculation](src/main/java/dev/miniwsa/events/model/ThreatScore.java)
 
 ## Why PostgreSQL?
 
@@ -95,7 +111,7 @@ The earlier embedded H2/JDBC build had higher throughput in the same-host ingest
 
 The sixth and every later event earn the repeat bonus when five earlier accepted events from the same normalized IP fall in the inclusive ten-minute window. The rule spans configurations. Event time preserves the shape of a replayed attack wave; `receivedAt` records when the service processed each event. Late arrivals keep their assigned scores.
 
-Two simultaneous requests could both see four prior events and both miss the bonus. The service acquires locks for distinct client IPs in one ordered database statement, then scores events in their original order. Within each insert chunk, it counts qualifying events already buffered and asks the database only for the remainder. The next chunk can see the previous chunk's inserts in the same transaction. A duplicate in the last chunk still rolls back the first. [Ingestion flow](src/main/java/dev/miniwsa/events/EventIngestion.java) · [Concurrency and rollback tests](src/test/java/dev/miniwsa/events/IngestionApiTest.java)
+Two simultaneous requests could both see four prior events and both miss the bonus. The service acquires locks for distinct client IPs in one ordered database statement, then scores events in their original order. Within each insert chunk, it counts qualifying events already buffered and asks the database only for the remainder. The next chunk can see the previous chunk's inserts in the same transaction. A duplicate in the last chunk still rolls back the first. [Ingestion flow](src/main/java/dev/miniwsa/events/service/EventIngestion.java) · [Concurrency and rollback tests](src/test/java/dev/miniwsa/events/service/IngestionApiTest.java)
 
 ## Verification and performance
 
@@ -105,6 +121,6 @@ In 18 trials with eight writers and two dashboard readers, batching client locks
 
 ## What we learned and what comes next
 
-An early H2 time-series query took about 27 seconds over 10,000 events. Running the prepared query in isolation exposed the cost of an untyped interval parameter. Giving the divisor an explicit numeric type brought the isolated run below 300 ms. The PostgreSQL implementation also stores exact decimal epoch seconds, and boundary tests cover events a nanosecond apart. [Time-series implementation](src/main/java/dev/miniwsa/analytics/TimeSeriesEndpoint.java) · [Boundary tests](src/test/java/dev/miniwsa/analytics/TimeSeriesEndpointTest.java)
+An early H2 time-series query took about 27 seconds over 10,000 events. Running the prepared query in isolation exposed the cost of an untyped interval parameter. Giving the divisor an explicit numeric type brought the isolated run below 300 ms. The PostgreSQL implementation also stores exact decimal epoch seconds, and boundary tests cover events a nanosecond apart. [Time-series implementation](src/main/java/dev/miniwsa/analytics/repository/TimeSeriesRepository.java) · [Boundary tests](src/test/java/dev/miniwsa/analytics/TimeSeriesEndpointTest.java)
 
 With more time, the next experiment would combine previously unseen IPs with wide dashboard queries. The published trials reused 400 warmed addresses. Measuring lock-row growth and query plans under that new workload would guide retention and precomputed summaries. Before serving multiple customers, the API would also need authenticated producers and analysts, configuration-scoped permissions, and request byte limits before JSON parsing.

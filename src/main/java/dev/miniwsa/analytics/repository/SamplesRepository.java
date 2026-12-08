@@ -1,43 +1,40 @@
-package dev.miniwsa.analytics;
+package dev.miniwsa.analytics.repository;
 
-import lombok.RequiredArgsConstructor;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.miniwsa.EpochSeconds;
-import dev.miniwsa.events.Action;
-import dev.miniwsa.events.Category;
-import org.springframework.dao.DataRetrievalFailureException;
-import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
-
+import dev.miniwsa.analytics.model.Samples;
+import dev.miniwsa.events.model.Action;
+import dev.miniwsa.events.model.Category;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataRetrievalFailureException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
-@RestController
+@Repository
 @RequiredArgsConstructor
-class SamplesEndpoint {
+public class SamplesRepository {
     private final NamedParameterJdbcTemplate database;
     private final ObjectMapper json;
 
-    @GetMapping("/v1/events/samples")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Samples samples(@RequestParam(required = false) Long configId,
-                           @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to,
-                           @RequestParam(required = false) Category category, @RequestParam(required = false) Action action,
-                           @RequestParam(defaultValue = "20") int limit, @RequestParam(defaultValue = "0") long offset,
-                           @RequestParam(required = false) String afterEventId) {
+    public Samples samples(Long configId,
+                           Instant from, Instant to,
+                           Category category, Action action,
+                           int limit, long offset,
+                           String afterEventId) {
         validatePage(limit, offset, afterEventId);
         EventSelection selection = new EventSelection(configId, from, to);
         selection.add("category = :category", "category", category == null ? null : category.name());
@@ -87,6 +84,4 @@ class SamplesEndpoint {
             throw new DataRetrievalFailureException("Stored event payload is unreadable", error);
         }
     }
-
-    record Samples(long total, int limit, long offset, List<ObjectNode> events) {}
 }

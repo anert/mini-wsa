@@ -1,15 +1,14 @@
-package dev.miniwsa.analytics;
+package dev.miniwsa.analytics.repository;
 
 import dev.miniwsa.EpochSeconds;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
-
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 final class EventSelection {
     private final List<String> conditions = new ArrayList<>();

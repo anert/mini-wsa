@@ -1,9 +1,9 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.model;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 
-record SecurityEvent(
+public record SecurityEvent(
         @NotBlank String eventId,
         @NotBlank String timestamp,
         @NotNull @PositiveOrZero Long configId,
@@ -20,8 +20,8 @@ record SecurityEvent(
         @NotNull @PositiveOrZero Long requestSize,
         @NotNull @PositiveOrZero Long responseSize) {
 
-    record Rule(@NotBlank String id, @NotBlank String name, @NotBlank String message,
+    public record Rule(@NotBlank String id, @NotBlank String name, @NotBlank String message,
                 @NotNull Severity severity, @NotNull Category category) {}
 
-    record GeoLocation(@NotBlank @Pattern(regexp = "[A-Z]{2}") String country, @NotBlank String city) {}
+    public record GeoLocation(@NotBlank @Pattern(regexp = "[A-Z]{2}") String country, @NotBlank String city) {}
 }

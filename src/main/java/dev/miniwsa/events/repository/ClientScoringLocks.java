@@ -1,5 +1,6 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.repository;
 
+import dev.miniwsa.events.model.SubmittedEvent;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -8,10 +9,10 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 @RequiredArgsConstructor
-class ClientScoringLocks {
+public class ClientScoringLocks {
     private final JdbcClient database;
 
-    void acquireFor(List<SubmittedEvent> events) {
+    public void acquireFor(List<SubmittedEvent> events) {
         var addresses = events.stream().map(SubmittedEvent::clientAddress).distinct().toArray();
         // Every writer takes locks in the same order. WHERE FALSE locks existing rows without rewriting them.
         database.sql("""

@@ -1,4 +1,4 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.model;
 
 public enum Category {
     INJECTION("SQL/Command Injection"),
@@ -15,7 +15,7 @@ public enum Category {
         this.attackType = attackType;
     }
 
-    String attackType() {
+    public String attackType() {
         return attackType;
     }
 }

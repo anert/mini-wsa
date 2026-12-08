@@ -1,6 +1,9 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.repository;
 
 import dev.miniwsa.EpochSeconds;
+import dev.miniwsa.events.IngestionFailure;
+import dev.miniwsa.events.model.ScoredEvent;
+import dev.miniwsa.events.model.SubmittedEvent;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -13,12 +16,12 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 @RequiredArgsConstructor
-class EventRepository {
+public class EventRepository {
     private static final String EVENT_VALUES = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
     private final JdbcClient database;
 
-    boolean hasPriorEvents(SubmittedEvent event, int needed) {
+    public boolean hasPriorEvents(SubmittedEvent event, int needed) {
         Instant end = event.eventTime().toInstant();
         return database.sql("""
                 SELECT COUNT(*) FROM (
@@ -28,13 +31,13 @@ class EventRepository {
                 ) AS recent_events
                 """)
                 .param("client", event.clientAddress())
-                .param("start", EpochSeconds.from(end.minus(BatchHistory.WINDOW)))
+                .param("start", EpochSeconds.from(event.historyWindowStart()))
                 .param("end", EpochSeconds.from(end))
                 .param("needed", needed)
                 .query(Long.class).single() == needed;
     }
 
-    void append(List<ScoredEvent> scored) {
+    public void append(List<ScoredEvent> scored) {
         // Only the number of tuples varies. Every event field is bound.
         String values = String.join(", ", Collections.nCopies(scored.size(), EVENT_VALUES));
         var parameters = new ArrayList<>();

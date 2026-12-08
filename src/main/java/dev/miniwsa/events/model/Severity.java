@@ -1,6 +1,6 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.model;
 
-enum Severity {
+public enum Severity {
     CRITICAL(40),
     HIGH(30),
     MEDIUM(20),

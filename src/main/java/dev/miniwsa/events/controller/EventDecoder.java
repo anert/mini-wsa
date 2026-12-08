@@ -1,10 +1,13 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.controller;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.type.LogicalType;
+import dev.miniwsa.events.IngestionFailure;
+import dev.miniwsa.events.model.SecurityEvent;
+import dev.miniwsa.events.model.SubmittedEvent;
 import jakarta.validation.Validator;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;

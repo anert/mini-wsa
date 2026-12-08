@@ -1,29 +1,29 @@
-package dev.miniwsa.analytics;
+package dev.miniwsa.analytics.repository;
 
-import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
-
-import java.math.BigDecimal;
+import dev.miniwsa.analytics.model.Summary;
+import dev.miniwsa.analytics.model.Summary.Attacker;
+import dev.miniwsa.analytics.model.Summary.CategoryStatistics;
+import dev.miniwsa.analytics.model.Summary.Target;
+import dev.miniwsa.analytics.model.Summary.TimeRange;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
-@RestController
+@Repository
 @RequiredArgsConstructor
-class SummaryEndpoint {
+public class SummaryRepository {
     private final NamedParameterJdbcTemplate database;
 
-    @GetMapping("/v1/stats/summary")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Summary summary(@RequestParam(required = false) Long configId,
-                           @RequestParam Instant from, @RequestParam Instant to) {
+    public Summary summary(Long configId,
+                           Instant from, Instant to) {
         EventSelection selection = new EventSelection(configId, from, to);
         Map<String, CategoryStatistics> categories = categories(selection);
         long total = categories.values().stream().mapToLong(CategoryStatistics::count).sum();
@@ -62,12 +62,4 @@ class SummaryEndpoint {
         return database.query(query, selection.parameters(), (row, index) ->
                 new Target(row.getString(1), row.getLong(2)));
     }
-
-    record TimeRange(Instant from, Instant to) {}
-    record CategoryStatistics(long count, BigDecimal avgThreatScore) {}
-    record Attacker(String clientIp, long count, BigDecimal avgThreatScore) {}
-    record Target(String path, long count) {}
-    record Summary(Long configId, TimeRange timeRange, long totalEvents,
-                   Map<String, CategoryStatistics> byCategory, Map<String, Long> byAction,
-                   List<Attacker> topAttackers, List<Target> topTargetedPaths) {}
 }

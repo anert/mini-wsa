@@ -1,5 +1,6 @@
-package dev.miniwsa.events;
+package dev.miniwsa.events.controller;
 
+import dev.miniwsa.events.IngestionFailure;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.Arrays;
