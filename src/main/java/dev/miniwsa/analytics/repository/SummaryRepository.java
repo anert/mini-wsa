@@ -25,6 +25,8 @@ public class SummaryRepository {
     public Summary summary(Long configId,
                            Instant from, Instant to) {
         EventSelection selection = new EventSelection(configId, from, to);
+        // The time range can select a single event or the entire retained history.
+        database.getJdbcTemplate().execute("SET LOCAL plan_cache_mode = force_custom_plan");
         Map<String, CategoryStatistics> categories = categories(selection);
         long total = categories.values().stream().mapToLong(CategoryStatistics::count).sum();
         return new Summary(configId, new TimeRange(from, to), total, categories,
