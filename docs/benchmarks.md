@@ -85,3 +85,16 @@ python3 tools/benchmark_burst.py "$ingest" --clients 1 --ips-per-batch 1
 ```
 
 [All 18 trials, including drain time and dashboard visibility](scoring-lock-trials.csv)
+
+## Dashboard summary during ingestion
+
+On local Docker Desktop (10-vCPU VM, PostgreSQL 17), four producers offered 1,200 events/s in batches of 50. The service accepted all 60,350 events in 50.3 seconds. Both app versions read the same database. New writes fell outside the report windows, which kept the expected answers fixed. The wide window included 300,000 generated events and 126,043 distinct paths. The narrow window included one event.
+
+The driver issued one dashboard request at a time, randomized the order of the two versions within each window, and recorded 48 paired observations per window after eight warm-up pairs. All paired responses matched. Times are end-to-end HTTP latencies.
+
+| Summary window | Original p50 | Revised p50 | Original p95 | Revised p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 300,000 events | 740 ms | 314 ms | 772 ms | 327 ms |
+| One event | 3.1 ms | 4.3 ms | 4.3 ms | 6.1 ms |
+
+The generic PostgreSQL plan estimated 1,500 matching rows and followed the time index across all 300,000. Setting `plan_cache_mode = force_custom_plan` inside the summary transaction lets PostgreSQL use the requested bounds. In the wide-window plan it chose a parallel table scan. Replanning adds overhead on very small reads. Both builds used the default 4 MB `work_mem`. This short test measured dashboard latency at one offered rate. It leaves sustained ingestion capacity and concurrent dashboard demand to a longer experiment.
