@@ -5,6 +5,7 @@ import dev.miniwsa.events.model.SubmittedEvent;
 import dev.miniwsa.events.model.ThreatScore;
 import dev.miniwsa.events.repository.ClientScoringLocks;
 import dev.miniwsa.events.repository.EventRepository;
+import dev.miniwsa.events.repository.EventRepository.HistoryProbe;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,14 +44,27 @@ public class EventIngestion {
 
     private void scoreAndAppend(List<SubmittedEvent> chunk) {
         var history = new BatchHistory();
-        var scored = new ArrayList<ScoredEvent>(chunk.size());
-        for (SubmittedEvent event : chunk) {
-            var fields = event.fields();
+        var probes = new ArrayList<HistoryProbe>();
+        var coveredByBuffer = new boolean[chunk.size()];
+        for (int i = 0; i < chunk.size(); i++) {
+            SubmittedEvent event = chunk.get(i);
             int needed = history.priorEventsNeeded(event);
-            boolean repeatOffender = needed == 0 || repository.hasPriorEvents(event, needed);
+            coveredByBuffer[i] = needed == 0;
+            if (needed > 0) {
+                probes.add(new HistoryProbe(event, needed));
+            }
+            history.record(event);
+        }
+        // The client locks are already held. Earlier chunks are visible, and this chunk
+        // contributes only through the buffer in submission order.
+        var matches = repository.hasPriorEventsForChunk(probes).iterator();
+        var scored = new ArrayList<ScoredEvent>(chunk.size());
+        for (int i = 0; i < chunk.size(); i++) {
+            var event = chunk.get(i);
+            var fields = event.fields();
+            boolean repeatOffender = coveredByBuffer[i] || matches.next();
             int score = ThreatScore.calculate(fields.rule().severity(), fields.action(), fields.path(), repeatOffender);
             scored.add(new ScoredEvent(event, score, clock.instant()));
-            history.record(event);
         }
         repository.append(scored);
     }
