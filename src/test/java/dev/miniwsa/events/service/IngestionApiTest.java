@@ -1,6 +1,7 @@
 package dev.miniwsa.events.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -8,6 +9,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.miniwsa.PostgresApiTest;
+import java.time.Duration;
 import java.util.List;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
@@ -18,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -102,6 +105,55 @@ class IngestionApiTest extends PostgresApiTest {
         }
         var scores = database.queryForList("SELECT threat_score FROM security_events ORDER BY threat_score", Integer.class);
         assertThat(scores).containsExactly(10, 10, 10, 10, 10, 25);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, 25, 8", "false, 10, 6"})
+    void secondWriterScoresAgainstCommittedFifthEvent(boolean commitFirst, int expectedScore, int expectedCount)
+            throws Exception {
+        String time = "2026-06-01T00:00:00Z";
+        var prior = mapper.createArrayNode();
+        IntStream.range(0, 4).forEach(index -> prior.add(event("prior-" + index, time)));
+        submit(prior).andExpect(status().isCreated());
+
+        // A second IP in each request makes both writers exercise the grouped history query.
+        var first = mapper.createArrayNode().add(event("fifth", time))
+                .add(event("first-companion", time).put("clientIp", "192.0.2.2"));
+        var second = mapper.createArrayNode().add(event("sixth", time))
+                .add(event("second-companion", time).put("clientIp", "192.0.2.3"));
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var held = transactions.getTransaction(new DefaultTransactionDefinition());
+            try {
+                submit(first).andExpect(status().isCreated());
+                assertThat(database.queryForObject(
+                        "SELECT threat_score FROM security_events WHERE event_id = 'fifth'", Integer.class))
+                        .isEqualTo(10);
+
+                var waiting = workers.submit(() -> submit(second).andReturn().getResponse().getStatus());
+                await().atMost(Duration.ofSeconds(5)).until(() -> Boolean.TRUE.equals(database.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND query LIKE 'INSERT INTO scoring_clients%'
+                        )
+                        """, Boolean.class)));
+
+                if (commitFirst) {
+                    transactions.commit(held);
+                } else {
+                    transactions.rollback(held);
+                }
+                assertThat(waiting.get(10, TimeUnit.SECONDS)).isEqualTo(201);
+            } finally {
+                if (!held.isCompleted()) {
+                    transactions.rollback(held);
+                }
+            }
+        }
+        assertThat(eventCount()).isEqualTo(expectedCount);
+        assertThat(database.queryForObject(
+                "SELECT threat_score FROM security_events WHERE event_id = 'sixth'", Integer.class))
+                .isEqualTo(expectedScore);
     }
 
     @Test

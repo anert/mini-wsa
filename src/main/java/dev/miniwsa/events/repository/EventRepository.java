@@ -4,6 +4,7 @@ import dev.miniwsa.EpochSeconds;
 import dev.miniwsa.events.IngestionFailure;
 import dev.miniwsa.events.model.ScoredEvent;
 import dev.miniwsa.events.model.SubmittedEvent;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -12,6 +13,7 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -21,7 +23,7 @@ public class EventRepository {
 
     private final JdbcClient database;
 
-    public boolean hasPriorEvents(SubmittedEvent event, int needed) {
+    private boolean hasPriorEvents(SubmittedEvent event, int needed) {
         Instant end = event.eventTime().toInstant();
         return database.sql("""
                 SELECT COUNT(*) FROM (
@@ -35,6 +37,49 @@ public class EventRepository {
                 .param("end", EpochSeconds.from(end))
                 .param("needed", needed)
                 .query(Long.class).single() == needed;
+    }
+
+    public record HistoryProbe(SubmittedEvent event, int needed) {}
+
+    public List<Boolean> hasPriorEventsForChunk(List<HistoryProbe> probes) {
+        if (probes.isEmpty()) {
+            return List.of();
+        }
+        if (probes.size() == 1) {
+            var probe = probes.getFirst();
+            return List.of(hasPriorEvents(probe.event(), probe.needed()));
+        }
+        var clients = new String[probes.size()];
+        var starts = new BigDecimal[probes.size()];
+        var ends = new BigDecimal[probes.size()];
+        var counts = new Integer[probes.size()];
+        for (int i = 0; i < probes.size(); i++) {
+            var probe = probes.get(i);
+            var event = probe.event();
+            clients[i] = event.clientAddress();
+            starts[i] = EpochSeconds.from(event.historyWindowStart());
+            ends[i] = EpochSeconds.from(event.eventTime().toInstant());
+            counts[i] = probe.needed();
+        }
+        return database.sql("""
+                SELECT (
+                    SELECT COUNT(*) FROM (
+                        SELECT 1 FROM security_events
+                        WHERE client_ip = probe.client
+                          AND event_time_seconds BETWEEN probe.window_start AND probe.window_end
+                        LIMIT probe.needed
+                    ) AS recent_events
+                ) = probe.needed
+                FROM unnest(CAST(? AS text[]), CAST(? AS numeric[]),
+                            CAST(? AS numeric[]), CAST(? AS integer[])) WITH ORDINALITY
+                    AS probe(client, window_start, window_end, needed, position)
+                ORDER BY probe.position
+                """)
+                .param(new SqlArrayValue("text", (Object[]) clients))
+                .param(new SqlArrayValue("numeric", (Object[]) starts))
+                .param(new SqlArrayValue("numeric", (Object[]) ends))
+                .param(new SqlArrayValue("integer", (Object[]) counts))
+                .query(Boolean.class).list();
     }
 
     public void append(List<ScoredEvent> scored) {
